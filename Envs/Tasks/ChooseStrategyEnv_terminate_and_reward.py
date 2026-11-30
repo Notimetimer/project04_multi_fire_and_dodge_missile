@@ -211,15 +211,21 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 ata_list = [temp["enm_ATA"] for temp in enm_infos]
                 dist_list = [temp["enm_dist"] for temp in enm_infos]
                 min_enm_ATA = min(ata_list)
-                max_enm_ATA = max(ata_list)
-                mean_enm_ATA = float(np.mean(ata_list))
                 # 最近距离和索引
                 min_enm_dist = min(dist_list)
                 closest_enm_index = dist_list.index(min_enm_dist)
             else:
                 ego_has_lock = False
                 ego_is_locked = False
-                min_enm_ATA = max_enm_ATA = mean_enm_ATA = pi / 2
+                min_enm_ATA = pi / 2
+            
+            # 如果策略选择了目标，就按照目标对应的几何参数给奖励
+            if ego.current_target_id:
+                current_enm_idx = self.id2index(ego.id, ego.current_target_id)
+                current_enm_ATA = enm_infos[current_enm_idx]["enm_ATA"] if enm_infos[current_enm_idx] else None
+            else:
+                current_enm_idx = 0
+                current_enm_ATA = None
             
             # 速度奖励（常驻）
             mach = ego.mach
@@ -283,18 +289,13 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 if len(egoside_alive_uavs) > len(selected_enm_id):
                     ignored_enm_num = min(len(egoside_alive_uavs), len(enmside_alive_uavs)) - len(selected_enm_id)
                 
-                # FIXME 有问题，重写这段
+                # 惩罚漏选
                 for enm in enmside_alive_uavs:
                     if enm.id not in enm_allocatedIDs and\
                         enm.id not in enm_allocateIDs4missile:
                         r_shaping -= DENSE_REWARD_WEIGHT * 0.15  # 费了半天劲，其实就是如果有敌机没有被选中就扣一点分
                         ignored_enm_num += 1
                 
-                # # # 所有敌机都被选中有奖励
-                # if ignored_enm_num == 0:
-                #     r_shaping += DENSE_REWARD_WEIGHT * 0.15
-                # else:
-                #     r_shaping -= DENSE_REWARD_WEIGHT * 0.15
                 if side == 'r':
                     self.r_ignored_enm_num = ignored_enm_num
                 else:
@@ -353,8 +354,12 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 
                 # 没有导弹处于中制导阶段
                 if (not missile_in_mid_term):
-                    # 奖励指向任何一个目标
-                    r_shaping += cos(min_enm_ATA) * DENSE_REWARD_WEIGHT
+                    if current_enm_ATA is not None:
+                        # 应该只奖励“靠近当前目标“
+                        r_shaping += cos(current_enm_ATA) * DENSE_REWARD_WEIGHT
+                    else:
+                        # 奖励指向任何一个目标【fail-safe】
+                        r_shaping += cos(min_enm_ATA) * DENSE_REWARD_WEIGHT
                     if ammo > 0: # 有弹药，爬高争取发射机会
                         r_shaping += (ego.vu/100) * DENSE_REWARD_WEIGHT
                     else: # 没有弹药，飞5000m
