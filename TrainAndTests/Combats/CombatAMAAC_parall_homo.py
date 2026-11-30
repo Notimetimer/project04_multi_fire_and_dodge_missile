@@ -357,7 +357,15 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                 fire_hit_records = []
                 for uav in env.UAVs:
                     fire_hit_records += uav.fire_hit_records
-                
+
+                # 学生侧每 id 开火/命中统计（只统计已结算：hit_record 1=命中, 0=脱靶；None=未结算的一并丢弃）
+                fire_count_by_id = {}
+                hit_count_by_id = {}
+                for id in student_ids:
+                    recs = [r for r in getattr(env.find_uav_with_id(id), 'fire_hit_records', []) if r.get('hit_record') is not None]
+                    fire_count_by_id[id] = len(recs)
+                    hit_count_by_id[id] = sum(1 for r in recs if r['hit_record'] == 1)
+
                 pipe.send({
                     'trans': stacked_trans,
                     'metrics': {
@@ -372,6 +380,8 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                         # 本回合行为统计：出界标志、打光中距弹标志（0/1）
                         'out_of_bounds_by_id': ep_out_of_bounds_by_id,
                         'ammo_exhausted_by_id': ep_ammo_exhausted_by_id,
+                        'fire_count_by_id': fire_count_by_id, # 每 id 本回合已结算开火次数
+                        'hit_count_by_id': hit_count_by_id, # 每 id 本回合命中次数
                         'event_return': 0,
                         'win': win,
                         'lose': lose,
@@ -778,6 +788,8 @@ def run_AMAAC_simulation(
     K_FACTOR=16,
     randomized_birth=1,
     update_interval_of_batch=1,
+    save_interval_of_batch=2, # 每10个batch保存一次
+    test_interval_dp=3333,     # 测试窗口触发间隔：累计该决策点数触发一次完整测试
     transition_dict_threshold=2048,
     mini_batch_size_mixed=256,
     num_runs=3,
@@ -890,6 +902,8 @@ def run_AMAAC_simulation(
                 'supervised_fire_buffer_size': supervised_fire_buffer_size,
                 'supervised_fire_batch_size': supervised_fire_batch_size,
                 'ppo_with_bern': ppo_with_bern, 
+                'save_interval_of_batch': save_interval_of_batch,
+                'test_interval_dp': test_interval_dp,
             },
             'env_protocol': {
                 'dt_move': dt_move, 'dt_maneuver': dt_maneuver,
@@ -984,7 +998,9 @@ def run_AMAAC_simulation(
         log_root=log_dir, host="127.0.0.1", port=6006, use_log_root=True, auto_show=False)
 
     # 存储在线训练前的网络参数（同构单份）
-    torch.save(actor.state_dict(), os.path.join(log_dir, "actor_rein0.pt"))
+    # actor_rein0 只在首次创建时落盘；续训时若已存在则保留原始初始策略，避免被 latest 权重覆盖
+    if not os.path.exists(os.path.join(log_dir, "actor_rein0.pt")):
+        torch.save(actor.state_dict(), os.path.join(log_dir, "actor_rein0.pt"))
     torch.save(critic.state_dict(), os.path.join(log_dir, "critic.pt"))
 
     # 并行环境初始化
@@ -1066,6 +1082,12 @@ def run_AMAAC_simulation(
 
     current_max_steps_of_maneuver = int(max_steps_of_maneuver)
 
+    # 测试窗口与 checkpoint 保存点计数（与 MAPPO 训练器同一口径）
+    next_test_dp = 0        # 下一次周期测试的决策点阈值
+    test_window_idx = 0     # 测试窗口序号：与 batch_idx 解耦，只在真正触发测试时递增
+    save_point_steps = {}   # {actor_rein版本: 决策步数}，供图表反查 checkpoint
+    save_point_json_path = os.path.join(log_dir, "save_point_steps.json")
+
     # 学生 id 独立的全局 Buffer
     empty_transition_dict = {'obs': [], 'states': [], 'actions': [],
                              'next_states': [], 'rewards': [], 'dones': [], 'active_masks': []}
@@ -1105,12 +1127,16 @@ def run_AMAAC_simulation(
             # 获取当前学生队共享策略权重 (CPU，单份同构)
             current_actor_weights = {k: v.cpu() for k, v in actor.state_dict().items()}
 
-            # [测试] 每 batch 采样前：并行测试当前学生队 vs 规则对手
-            if num_runs > 0:
-                print(f"\n>>> [Per-Batch Test] Testing student team vs rules (batch {batch_idx})...")
+            # [测试] 按 decision_points 间隔触发：累计跨过 next_test_dp 才做一次完整规则测试
+            do_test_window = 0 #  这个batch默认开始不测试
+            dp_prev = total_steps_of_maneuver / action_cycle_multiplier
+            if num_runs > 0 and dp_prev >= next_test_dp:
+                do_test_window = 1  # 这个batch有测试
+                test_window_idx += 1
+                print(f"\n>>> [Per-Batch Test] Testing student team vs rules (window {test_window_idx})...")
                 # 学生即红方且不改 id：测试环境红机 id 与学生 id 一致，直接下发整队
                 test_team_weights = current_actor_weights
-                test_step_axis = total_steps_of_maneuver / action_cycle_multiplier
+                test_step_axis = dp_prev
                 # 三档规模串行：原规模 + 4v4 + 6v6（除场景规模外，规则/局数/温度/dt 等测试协议完全不变）
                 # 同一档内 4 个规则对手并行；等本档全部返回后再进入下一档，不同规模严格串行
                 test_scales = [(int(red_init_num), int(blue_init_num))]
@@ -1170,7 +1196,7 @@ def run_AMAAC_simulation(
 
                     # 分规模落盘：统一 test_vs_rules_{r}v{b}.csv（不再读写 test_vs_rules.csv）
                     test_csv_path = os.path.join(log_dir, f"test_vs_rules_{scale_red}v{scale_blue}.csv")
-                    csv_header = ["batch_idx", "steps", "rule_num",
+                    csv_header = ["test_window_idx", "steps", "rule_num",
                                   "wins", "loses", "draws", "score",
                                   "perish_together", "num_runs"]
                     _need_header = not os.path.exists(test_csv_path)
@@ -1293,6 +1319,8 @@ def run_AMAAC_simulation(
             batch_threat_delta_psi_abs_by_id = {uid: [] for uid in red_student_ids} # 个体告警方位偏差样本累加器
             batch_out_of_bounds_by_id = {uid: 0 for uid in red_student_ids} # 个体出界回合数累加器
             batch_ammo_exhausted_by_id = {uid: 0 for uid in red_student_ids} # 个体打光中距弹回合数累加器
+            batch_fire_count_by_id = {uid: 0 for uid in red_student_ids} # 个体开火次数累加器
+            batch_hit_count_by_id = {uid: 0 for uid in red_student_ids} # 个体命中次数累加器
 
             for res in batch_results:
                 l_tr_by_id = res['trans']  # {id: transition_dict}
@@ -1319,6 +1347,13 @@ def run_AMAAC_simulation(
                 for uid, ae in metrics.get('ammo_exhausted_by_id', {}).items():
                     if uid in batch_ammo_exhausted_by_id:
                         batch_ammo_exhausted_by_id[uid] += int(ae)
+                # 个体开火 / 命中次数累加
+                for uid, fc in metrics.get('fire_count_by_id', {}).items():
+                    if uid in batch_fire_count_by_id:
+                        batch_fire_count_by_id[uid] += int(fc)
+                for uid, hc in metrics.get('hit_count_by_id', {}).items():
+                    if uid in batch_hit_count_by_id:
+                        batch_hit_count_by_id[uid] += int(hc)
                 if metrics.get('BVR_perish_together', False):
                     batch_bvr_perish_together_cnt += 1
                 # batch_ignored_enm_sum += metrics.get('ignored_enm_num', 0.0)
@@ -1367,19 +1402,27 @@ def run_AMAAC_simulation(
             total_steps_of_maneuver += batch_total_steps_of_maneuver
             batch_idx += 1
 
-            # 记录批次聚合指标
-            batch_score = (batch_wins + batch_draw_cnt * 0.5) / num_workers
-            ema_step += 1
-            alpha_ema = 0.1
-            if ema_step == 1:
-                ema_score = batch_score
-            else:
-                ema_score = (1 - alpha_ema) * ema_score + alpha_ema * batch_score
+            # 全部 TB 曲线统一横轴：决策点 = 机动步数 / 每决策机动步数（与 MAPPO 训练器同口径）
+            dec_steps_total = total_steps_of_maneuver / action_cycle_multiplier
 
-            filtered_score = ema_score
-            logger.add("train_plus/batch_score", batch_score, total_steps_of_maneuver/action_cycle_multiplier)
-            logger.add("train_plus/filtered_score", filtered_score, total_steps_of_maneuver/action_cycle_multiplier)
-            logger.add("train_plus/target_p1", target_p1, total_steps_of_maneuver/action_cycle_multiplier)
+            # ---- 批次聚合指标（每测试窗口才记录，与 MAPPO 训练器同口径） ----
+            if do_test_window:
+                # 记录批次聚合指标
+                batch_score = (batch_wins + batch_draw_cnt * 0.5) / num_workers
+                ema_step += 1
+                alpha_ema = 0.1
+                if ema_step == 1:
+                    ema_score = batch_score
+                else:
+                    ema_score = (1 - alpha_ema) * ema_score + alpha_ema * batch_score
+
+                filtered_score = ema_score
+                logger.add("train_plus/batch_score", batch_score, dec_steps_total)
+                logger.add("train_plus/filtered_score", filtered_score, dec_steps_total)
+                logger.add("train_plus/target_p1", target_p1, dec_steps_total)
+
+                # 推进下一次测试窗口阈值：跨过阈值才再测，避免密集重复测试
+                next_test_dp = max(dp_prev + test_interval_dp, dec_steps_total)
 
             logger.add("train/1 avg_episode_return", batch_total_return / num_workers, total_steps_of_maneuver/action_cycle_multiplier)
             # 个体回报（每 id 一条）
@@ -1399,6 +1442,12 @@ def run_AMAAC_simulation(
             logger.add("train/2 draw", batch_draw_cnt / num_workers, total_steps_of_maneuver/action_cycle_multiplier)
             logger.add("train/2 BVR perish together", batch_bvr_perish_together_cnt / num_workers, total_steps_of_maneuver/action_cycle_multiplier)
             logger.add("train/2 BVR not end", (batch_draw_cnt-batch_bvr_perish_together_cnt) / num_workers, total_steps_of_maneuver/action_cycle_multiplier)
+            # 个体开火次数 / 命中率（只统计已结算开火，口径同 MAPPO 训练器）
+            for uid, fc_cnt in batch_fire_count_by_id.items():
+                logger.add(f"behavior/fire_count_id{uid}", fc_cnt / num_workers, dec_steps_total)
+                hc_cnt = batch_hit_count_by_id.get(uid, 0)
+                if fc_cnt > 0:
+                    logger.add(f"behavior/hit_rate_id{uid}", hc_cnt / fc_cnt, dec_steps_total)
             # logger.add("train/2 ignored_enm_num", batch_ignored_enm_sum / num_workers, total_steps_of_maneuver/action_cycle_multiplier)
             logger.add("agent/ episode_step", batch_idx * num_workers, total_steps_of_maneuver/action_cycle_multiplier)
             logger.add("agent/ batch_step", batch_idx, total_steps_of_maneuver/action_cycle_multiplier)
@@ -1440,20 +1489,24 @@ def run_AMAAC_simulation(
                 if use_supervised_fire and len(fire_records_buffer) > 100: #  and\
                     fire_sl_batch = random.sample(list(fire_records_buffer), min(int(supervised_fire_batch_size), len(fire_records_buffer)))
                     agent.supervised_fire_update(fire_sl_batch, epochs=1, batch_size=int(supervised_fire_batch_size), fire_lr_ratio=1)
-                    logger.add("train_plus/supervised_fire_buffer_size", len(fire_records_buffer), total_steps_of_maneuver)
-                    logger.add("train_plus/supervised_fire_samples", batch_fire_supervised, total_steps_of_maneuver)
-                    logger.add("train/supervised_fire_loss", getattr(agent, 'last_supervised_fire_loss', 0.0), total_steps_of_maneuver)
+                    logger.add("train_plus/supervised_fire_buffer_size", len(fire_records_buffer), dec_steps_total)
+                    logger.add("train_plus/supervised_fire_samples", batch_fire_supervised, dec_steps_total)
+                    logger.add("train/supervised_fire_loss", getattr(agent, 'last_supervised_fire_loss', 0.0), dec_steps_total)
 
                 print(f"Step {total_steps_of_maneuver}: Batch WinRate {batch_wins}/{num_workers}, ELO {main_agent_elo:.0f}")
 
                 # A. 保存模型（同构单份，无 _uid 后缀）
                 actor_team_key = f"actor_rein{batch_idx}"
-                if batch_idx % 10 == 0:
+                if batch_idx % save_interval_of_batch == 0:
                     torch.save(actor.state_dict(), os.path.join(log_dir, f"{actor_team_key}.pt"))
                     torch.save(critic.state_dict(), os.path.join(log_dir, "critic.pt"))
                     print(f"Saved Checkpoint team: {actor_team_key}")
                     # 每次落盘新的 actor_rein 时记录：横轴当前步数，纵轴 actor_rein 后面的数字（batch_idx）
-                    logger.add("checkpoint/actor_rein_idx", batch_idx, total_steps_of_maneuver/action_cycle_multiplier)
+                    logger.add("checkpoint/actor_rein_idx", batch_idx, dec_steps_total)
+                    # 记录本次落盘对应的决策步数：{actor_rein版本全名: dec_steps_total}，与 checkpoint 曲线同横轴
+                    save_point_steps[actor_team_key] = int(dec_steps_total)
+                    with open(save_point_json_path, "w", encoding="utf-8") as f:
+                        json.dump(save_point_steps, f, ensure_ascii=False, indent=2)
                     # 只注册已落盘的版本，保证自博弈采样对手时总能加载到对应权重
                     elo_ratings[actor_team_key] = main_agent_elo
 
@@ -1565,7 +1618,9 @@ def run_AMAAC_simulation(
                             print(f"Accepted {actor_team_key} into Elite Pool.")
 
                     hist_count = len([k for k in valid_elos if not k.startswith("Rule")])
+                    pool_total = len([k for k in elite_elo_ratings.keys() if not k.startswith("__")])
                     logger.add("Elo/History_Pool_Size", hist_count, total_steps_of_maneuver/action_cycle_multiplier)
+                    logger.add("Elo/Pool_Total_Size", pool_total, total_steps_of_maneuver/action_cycle_multiplier)
 
                     # 记录详细分数
                     # 记录最新个体的绝对分和相对均值的居中分

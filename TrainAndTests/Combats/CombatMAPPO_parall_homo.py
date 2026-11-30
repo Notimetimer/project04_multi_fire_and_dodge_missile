@@ -448,7 +448,7 @@ def run_MLP_simulation(
     K_FACTOR=16,
     randomized_birth=1,
     update_interval_of_batch=1,
-    save_interval_of_batch=10, # 每10个batch保存一次
+    save_interval_of_batch=2, # 每10个batch保存一次
     test_interval_dp=3333,     # 测试窗口触发间隔：累计 2000 决策点（decision_points）触发一次完整测试+日志+保存
     transition_dict_threshold=2048,
     mini_batch_size_mixed=256,

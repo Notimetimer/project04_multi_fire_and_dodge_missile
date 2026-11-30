@@ -14,7 +14,7 @@ collape_recover={ # 是否是崩盘后恢复
         }
 
 USE_SUPERVISED_FIRE = 1 # 开火命中监督更新开关：仅用 fire_obs->hit_record 监督 fc_bern 头
-PPO_WITH_BERN = 1 # 是否开启PPO的开火训练梯度
+PPO_WITH_BERN = 0 # 是否开启PPO的开火训练梯度
 
 
 _red_n = load_init_states()['red_alive_num']
@@ -27,6 +27,7 @@ dt_decide = 2
 dt_maneuver = 2 # 0.2
 action_cycle_multiplier = int(round(dt_decide / dt_maneuver))  # 2s 决策一次
 MAX_DEC_STEPS = 1e6  # 按决策步定训练开支
+NUM_OF_TEST_POINTS = 50 # 300 # 测试点数（与主方法启动器同口径）
 
 # 仿真环境参数
 max_episode_duration = 15*60 # 回合最长时间，单位s
@@ -74,6 +75,8 @@ if __name__=='__main__':
         K_FACTOR = 16,  # 32 原先振荡太大了
         randomized_birth = 1,
         update_interval_of_batch = 1, # 触发更新至少要经过多少批采样
+        save_interval_of_batch = 5, # 每5,10个batch保存一次（与主方法启动器同口径）
+        test_interval_dp = int(MAX_DEC_STEPS / NUM_OF_TEST_POINTS), # 按决策点间隔触发周期测试
         num_runs = 3, # 测试回合重复次数  3
         device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"),
         # 场地边界：与测试脚本一致，统一从 init_states.json 加载方形顶点（不再传 None 走环境兜底）
