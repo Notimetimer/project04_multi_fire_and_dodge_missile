@@ -8,21 +8,23 @@
 规则（字段序取自 Envs/BattleHomo.py 的 ENM_KEYS / ALLY_KEYS；enm 20 维，ally 9 维）：
 - 敌机：距离最小优先（enm_dist，索引 6），|AA| 最大次优先（cos_enm_AA，索引 9，
   以 1-|cos_enm_AA| 作为极小罚项）；优先级越高 → logits 越大；
-  随后 Categorical 采样，保留 enm_idx / log_prob_enm / ent_enm 的对外接口，
-  但 logits 不含可训练参数（与主方法的"学习型指针网络打分"相对照）。
-- 队友：仅距离最小（ally_dist，索引 4），以 softmax(-ally_dist / temperature) 加权聚合，
-  不做离散选取（与主方法的交叉注意力聚合相对照，且同样支持掩码）。
+  随后直接 argmin 硬选取，不采样；log_prob_enm / ent_enm 恒为 0，
+  不进入 PPO 的新旧策略比与熵奖励（与主方法的"学习型指针网络打分"相对照）。
+- 队友：仅距离最小（ally_dist，索引 4），同样 argmin 硬选取最近的一架，
+  直接取该队友的嵌入，不做 softmax 加权聚合（与主方法的交叉注意力聚合相对照）。
 
 声明偏差（declared_deviations，合并/写结论前须同步进 run_config.json）：
-1. selector 由"异构自注意力 + 交叉注意力指针网络"改为"规则打分 + Categorical 采样 /
-   规则 softmax 聚合"；实体表示仍由可训练线性嵌入得到（与主方法 selector 的 embed 层同量级），
+1. selector 由"异构自注意力 + 交叉注意力指针网络"改为"规则打分 + argmin 硬选取"；
+   实体表示仍由可训练线性嵌入得到（与主方法 selector 的 embed 层同量级），
    pilot 完全复用。因此本 baseline 对比的是目标选取机制，而非表示容量。
-2. 敌机/队友选取不可训练：规则 logits 是观测常量，log_prob_enm 只用于接口与
-   PPO 比率对齐，不产生策略梯度。这是方案3的既定假设，不是实现缺陷。
+2. 敌机/队友选取不可训练且不采样：规则打分是观测常量，直接取 argmin；
+   log_prob_enm 与 ent_enm 恒为 0，既不进入 PPO 的新旧策略比，也不进入熵奖励。
+   这是方案3的既定假设，不是实现缺陷。
 3. 不使用 agent_inputs['enm_chosen']：规则选取不依赖"队友已选"信息；接口仍接受该键以兼容回放。
-4. 退化处理：全部敌机死亡时固定指向 0 号槽位（最小 id），该行 log_prob_enm=0、ent_enm=0；
-   主方法 ActorWithATTN 在该状态下会退化为全掩码均匀分布。此差异只影响无存活敌机的退化步，
-   正常战斗的观测/动作/奖励/评测协议不变（规则对手 BasicRules_Homo 同样使用 at=0）。
+4. 退化处理：全部敌机（或全部队友）无有效掩码时固定指向 0 号槽位（最小 id），
+   该行 log_prob_enm=0、ent_enm=0；主方法 ActorWithATTN 在该状态下会退化为全掩码均匀分布。
+   此差异只影响无存活敌机的退化步，正常战斗的观测/动作/奖励/评测协议不变
+   （规则对手 BasicRules_Homo 同样使用 at=0）。
 """
 
 import numpy as np
@@ -89,37 +91,45 @@ class ActorMLPHeads(nn.Module):
         else:
             enm_distance = enm[..., _ENM_DIST_IDX]
             cos_aa = enm[..., _ENM_AA_IDX]
-        priority = enm_distance + _AA_TIE_BREAK * (1.0 - cos_aa.abs())
-        enm_logits = -priority / temperature
+        priority = enm_distance + _AA_TIE_BREAK * (1.0 - cos_aa.abs())  # 就近原则，独立选取近处目标打
         if enm_mask is not None:
-            enm_logits = enm_logits.masked_fill(~enm_mask, -_MASK_VAL)
+            priority = priority.masked_fill(~enm_mask, float('inf'))
         # 全部敌机死亡：无合法目标，固定指向 0 号槽位（最小 id，环境默认填充）。
-        # 该行 logits 变为 [0, -1e8, ...]，log_prob=0、熵=0，与规则对手
+        # 该行 log_prob_enm=0、ent_enm=0，与规则对手
         # BasicRules_Homo 无存活敌机时 at=0 的处理一致。
-        no_valid_enm = None if enm_mask is None else ~enm_mask.any(dim=-1, keepdim=True)
-        if no_valid_enm is not None and no_valid_enm.any() and enm_logits.shape[-1] > 0:
-            fallback = torch.full_like(enm_logits, -_MASK_VAL)
-            fallback[..., 0] = 0.0
-            enm_logits = torch.where(no_valid_enm, fallback, enm_logits)
+        if enm_mask is not None and priority.shape[-1] > 0:
+            no_valid_enm = ~enm_mask.any(dim=-1, keepdim=True)
+            if no_valid_enm.any():
+                fallback = torch.full_like(priority, float('inf'))
+                fallback[..., 0] = 0.0
+                priority = torch.where(no_valid_enm, fallback, priority)
 
-        enm_categorical = Categorical(logits=enm_logits)
-
+        # 硬选取：直接取优先级最高的敌机，不做概率采样
         if enm_idx is None:
-            enm_idx = enm_categorical.sample()
+            enm_idx = priority.argmin(dim=-1)
 
-        log_prob_enm = enm_categorical.log_prob(enm_idx)
-        ent_enm = enm_categorical.entropy()
+        # 目标选取不产生概率/熵，显式返回 0：不进入 PPO 的新旧策略比与熵奖励
+        log_prob_enm = torch.zeros(fixed.shape[0], dtype=priority.dtype, device=priority.device)
+        ent_enm = torch.zeros_like(log_prob_enm)
 
         e_enm = e_e.gather(
             1, enm_idx.reshape(-1, 1, 1).expand(-1, 1, self.embed_dim)).squeeze(1)
 
-        # ── 队友：距离最小优先的 softmax 聚合（规则常量权重）──────────────────
+        # ── 队友：距离最小优先（规则硬选取，不做加权聚合）──────────────────
         ally_distance = ally[..., _ALLY_DIST_IDX]
-        ally_logits = -ally_distance / temperature
         if ally_mask is not None:
-            ally_logits = ally_logits.masked_fill(~ally_mask, -_MASK_VAL)
-        ally_weights = torch.softmax(ally_logits, dim=-1)          # (B, Na)
-        e_ally = torch.einsum('bn,bnd->bd', ally_weights, e_a)     # (B, d)
+            ally_priority = ally_distance.masked_fill(~ally_mask, float('inf'))
+            # 无有效队友（如全队仅自己存活）：退回 0 号槽位
+            no_valid_ally = ~ally_mask.any(dim=-1, keepdim=True)
+            if no_valid_ally.any() and ally_priority.shape[-1] > 0:
+                ally_fallback = torch.full_like(ally_priority, float('inf'))
+                ally_fallback[..., 0] = 0.0
+                ally_priority = torch.where(no_valid_ally, ally_fallback, ally_priority)
+        else:
+            ally_priority = ally_distance
+        ally_idx = ally_priority.argmin(dim=-1)
+        e_ally = e_a.gather(
+            1, ally_idx.reshape(-1, 1, 1).expand(-1, 1, self.embed_dim)).squeeze(1)  # (B, d)
 
         # 与主方法同样的三段拼接：fixed / 选中敌机 / 聚合队友
         selected_info = torch.cat((e_f, e_enm, e_ally), dim=-1)    # (B, 3d)

@@ -77,13 +77,13 @@ def test_worker(model_state_dict, rules_num,
                 env_args, device_name='cpu', num_runs=3,
                 vertices=None, save_record=False, use_tacview=USE_TACVIEW,
                 dt_move=0.07,
-                dt_maneuver=0.2,
+                dt_maneuver=0.5,
                 action_cycle_multiplier=1,
                 min_alt_safe=2000,
                 red_init_num=init_cfg['red_init_num'], blue_init_num=init_cfg['blue_init_num'],
                 red_init_ammo=init_cfg['red_init_ammo'], blue_init_ammo=init_cfg['blue_init_ammo'],
                 red_alive_num=None, blue_alive_num=None,
-                red_init_formation = 'wall', blue_init_formation = 'wall', # 初始队形
+                red_init_formation = 'wedge', blue_init_formation = 'wedge', # 初始队形 wall, wedge, v
                 temperature=1.0,  # 玻尔兹曼采样温度，仅本测试函数使用；训练 worker_process 不传此参数
                 
                 ):
@@ -385,37 +385,53 @@ if __name__=='__main__':
 
     args.max_episode_len = 15*60
     args.R_cage = 62.00e3
-
+    COMBAT_SCALE = 2 # 2~6
+    INIT_FORMATION = 'wedge'  # 初始队形 wall, wedge, v
+    
     # 构建场地边界，南北长54km，东西宽100km的长方形边界
     vertices = load_init_states()['vertices']
 
     # 加载指定训练目录下最新一批 actor（异构：每架红机一份权重，打包为 {id: state_dict}）
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir, 
-                           "MAPPO_hetero-run-20261018-001650"
+                           "2MAPPO_homo_MLP1_SLA_1-run-20261127-174033"
                            )
-    actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*_*.pt"))
+    actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*.pt"))
     if not actor_files:
-        raise FileNotFoundError(f"未在 {LOG_DIR} 找到 actor_rein*_*.pt")
-    # 文件名形如 actor_rein{batch}_{id}.pt，解析出 (batch, id) 后取最大 batch 的一批
+        raise FileNotFoundError(f"未在 {LOG_DIR} 找到 actor_rein*.pt")
+    # 文件名形如 actor_rein{batch}_{id}.pt（异构）或 actor_rein{batch}.pt（同构），两种都要认：
+    # 先按异构解析，若一条都没有（例如同构训练产出的目录）再退回单份权重。
     parsed = []
     for f in actor_files:
-        m = re.match(r'actor_rein(\d+)_(\d+)\.pt', os.path.basename(f))
+        m = re.match(r'actor_rein(\d+)_(\d+)\.pt$', os.path.basename(f))
         if m:
             parsed.append((int(m.group(1)), int(m.group(2)), f))
-    latest_batch = max(b for b, _, _ in parsed)
-    
-    # 加载的版本号
-    loaded_version = latest_batch
-    
-    model_state_dict = {
-        uid: torch.load(path, map_location='cpu')
-        for b, uid, path in parsed if b == loaded_version
-    }
-    print(f"加载最新 actor：batch={loaded_version}，红机 id={sorted(model_state_dict.keys())}")
+    if parsed:
+        loaded_version = max(b for b, _, _ in parsed)
+        model_state_dict = {
+            uid: torch.load(path, map_location='cpu')
+            for b, uid, path in parsed if b == loaded_version
+        }
+        print(f"加载最新 actor：batch={loaded_version}，红机 id={sorted(model_state_dict.keys())}")
+    else:
+        homo = []
+        for f in actor_files:
+            m = re.match(r'actor_rein(\d+)\.pt$', os.path.basename(f))
+            if m:
+                homo.append((int(m.group(1)), f))
+        if not homo:
+            raise FileNotFoundError(
+                f"未在 {LOG_DIR} 找到可解析的 actor_rein{{batch}}.pt 或 actor_rein{{batch}}_{{id}}.pt")
+        loaded_version = max(b for b, _ in homo)
+        model_state_dict = torch.load(next(p for b, p in homo if b == loaded_version), map_location='cpu')
+        print(f"加载最新同构 actor：batch={loaded_version}（单份权重，所有红机共享）")
 
+    
     stats = test_worker(
         model_state_dict, RULES_NUM, args, num_runs=N_EPISODES, vertices=vertices,
+        red_init_num=COMBAT_SCALE, blue_init_num=COMBAT_SCALE,
+        red_alive_num=COMBAT_SCALE, blue_alive_num=COMBAT_SCALE,
+        red_init_formation = INIT_FORMATION, blue_init_formation = INIT_FORMATION, # 初始队形 wall, wedge, v
         save_record=True, temperature=TEMPERATURE)
 
     print(f"\n红方(神经网络) vs 蓝方(规则{stats['rules_num']})，共{N_EPISODES}场：")
