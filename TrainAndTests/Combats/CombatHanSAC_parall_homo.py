@@ -532,6 +532,9 @@ def run_HanSAC_simulation(
     K_FACTOR=16,
     randomized_birth=1,
     test_interval_dp=3333,       # 测试窗口触发间隔：累计 2000 决策点触发一次完整测试+日志+保存
+    save_interval_dp=None,       # 高密度快照间隔（决策点），与测试窗口解耦；None=不启用。
+                                 # 只存 actor 权重到 snapshots/ 子目录，不递增 batch_idx、不入精英池，
+                                 # 供后续加载做精细测试；主目录 actor_rein{batch} 与续训解析不受影响
     num_runs=3,
     device=torch.device("cpu"),
     vertices=None,
@@ -640,6 +643,22 @@ def run_HanSAC_simulation(
                 batch_idx = max(int(re.search(r'actor_rein(\d+)', os.path.basename(f)).group(1))
                                 for f in actor_files if re.search(r'actor_rein(\d+)', os.path.basename(f)))
             print(f"Loaded agent state from {agent_path}, batch_idx={batch_idx}")
+
+    # 高密度快照：独立序号 save_idx（不碰 batch_idx），存于 snapshots/ 子目录，
+    # 续训时从该子目录恢复最大序号，避免覆盖既有快照；index.json 记录 save_idx->决策步
+    _snap_dir = os.path.join(log_dir, "snapshots")
+    _snap_index = {}
+    _snap_index_path = os.path.join(_snap_dir, "index.json")
+    if os.path.exists(_snap_index_path):
+        try:
+            with open(_snap_index_path, "r", encoding="utf-8") as _f:
+                _snap_index = {int(k): int(v) for k, v in json.load(_f).items()}
+        except Exception:
+            _snap_index = {}
+    _snap_files = glob.glob(os.path.join(_snap_dir, "actor_rein*.pt")) if os.path.isdir(_snap_dir) else []
+    save_idx = max((int(re.search(r'actor_rein(\d+)', os.path.basename(f)).group(1))
+                    for f in _snap_files if re.search(r'actor_rein(\d+)', os.path.basename(f))),
+                   default=0)
 
     logger = TensorBoardLogger(
         log_root=log_dir, host="127.0.0.1", port=6006, use_log_root=True, auto_show=False)
@@ -768,6 +787,8 @@ def run_HanSAC_simulation(
         # （train_freq）后做 update_rounds（gradient_steps）次 SAC 更新。
         decision_points_total = int(total_steps_of_maneuver / action_cycle_multiplier)
         next_test_dp = decision_points_total + test_interval_dp
+        next_save_dp = (decision_points_total + save_interval_dp) if save_interval_dp else None
+        _updated_since_save = False   # 自上次快照以来是否真的执行过 .update（末端门控未开时 update 是空操作、权重不变）
         pending_points = 0
         # 吞吐观测窗口：dp/s（采样）、updates/s（更新密度）、ms/update 与 master 更新占用率，
         # 用于区分“采样受限”与“更新受限”，不参与训练逻辑
@@ -1009,6 +1030,8 @@ def run_HanSAC_simulation(
                 n_up = max(1, int(update_rounds))
                 _t_upd = time.perf_counter()
                 last_update_metrics = agent.update(n_updates=n_up).metrics  # 末端门控未开时返回 {}
+                if last_update_metrics:
+                    _updated_since_save = True   # 仅真实更新后置位；快照保存后才复位，杜绝"未更新就重复存盘"
                 perf_win_update_time += time.perf_counter() - _t_upd
                 perf_win_updates += n_up if last_update_metrics else 0
                 pending_points = 0
@@ -1029,6 +1052,23 @@ def run_HanSAC_simulation(
                     if gate_notices % 25 == 1:
                         print(f"  [Gate] 末端门控未开：buffer {len(agent.buffer)}/{agent.batch_size}, "
                               f"ended {agent.buffer.n_ended}/{agent.min_terminal_samples}")
+
+            # ---- 高密度快照：每累计 save_interval_dp 决策点存一次 actor 权重到 snapshots/ ----
+            # 与测试窗口完全解耦：不递增 batch_idx、不注册 available_opps、不入精英池，
+            # 因此不影响自博弈对手池（MAX_HISTORY_SIZE）与续训的 actor_rein 解析，仅供后续精细测试加载
+            # 额外门控 _updated_since_save：自上次快照以来必须真的执行过 .update（末端门控未开时
+            # update 是空操作）才存盘，杜绝跨多个阈值存到完全相同的权重；跳过时不推进 next_save_dp，
+            # 让阈值跨过之后的第一次真更新立刻触发存盘并重新锚定，既不重复也不漏存
+            if save_interval_dp and next_save_dp is not None and _updated_since_save \
+                    and decision_points_total >= next_save_dp:
+                save_idx += 1
+                os.makedirs(_snap_dir, exist_ok=True)
+                torch.save(ac.state_dict(), os.path.join(_snap_dir, f"actor_rein{save_idx}.pt"))
+                _snap_index[save_idx] = int(decision_points_total)
+                with open(_snap_index_path, "w", encoding="utf-8") as _f:
+                    json.dump(_snap_index, _f, ensure_ascii=False, indent=2)
+                _updated_since_save = False
+                next_save_dp = decision_points_total + save_interval_dp
 
             # ---- 测试窗口：每累计 test_interval_dp（默认 2000）决策点做一轮规则测试 + 日志 + checkpoint ----
             if decision_points_total >= next_test_dp:

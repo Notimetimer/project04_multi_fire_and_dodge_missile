@@ -23,6 +23,8 @@ dt_maneuver = 2 # 0.2
 action_cycle_multiplier = int(round(dt_decide / dt_maneuver))  # 2s 决策一次
 MAX_DEC_STEPS = 1e6  # 按决策步定训练开支
 NUM_OF_TEST_POINTS = 50 # 300 # 测试点数
+NUM_SAVE_POINTS = 150   # 高密度快照数（仅供后续加载做精细测试，不参与在线测试/自博弈）
+                        # 1M 决策点 / 200 = 每 5000 dp 存一次；即使只跑到 75 万步也能凑够 150 个
 
 # 仿真环境参数
 max_episode_duration = 15 * 60  # 回合最长时间，单位s
@@ -60,7 +62,7 @@ if __name__ == '__main__':
         # 与一局最长 15 min 同量级，末端奖励还没回传就被挤掉。1e5 与论文 D_BFM 口径一致。
         min_terminal_samples=32,      # 末端门控：池中 terminated+truncated 帧达 32 才开始更新
         points_per_update=5,          # 每攒够 5 个决策点触发一次 lane flush + 梯度更新
-        update_rounds=3,              # 每次触发做 3 次梯度更新（≈1.7 决策点 : 1 次；1M ≈ 60 万次）
+        update_rounds=5,              # 3 每次触发做 n 次梯度更新（≈1.7 决策点 : 1 次；1M ≈ 60 万次）
         actor_update_every=3,         # 5 → 2：策略长期落后于 Q 会让策略梯度基于已过拟合的 Q
         # [降振荡·2026-11-19] 2 → 3：延迟策略更新再放缓一步，抑制"actor 追着 Q 跑"的来回横跳；
         # 温度与 actor 同步降频，代价是策略收敛变慢（先稳后快，若仍振荡再加到 4）。
@@ -86,6 +88,7 @@ if __name__ == '__main__':
         randomized_birth=1,
         update_interval_of_batch=1,
         test_interval_dp=int(MAX_DEC_STEPS / NUM_OF_TEST_POINTS),  # 采集50个测试点
+        save_interval_dp=int(MAX_DEC_STEPS / NUM_SAVE_POINTS),     # 高密度快照：200 个，供后续精细测试
         num_runs=3,  # 测试回合重复次数
         red_init_num=red_init_num,    # 与 env_obs_dims.json 的 ally 槽位对齐
         blue_init_num=blue_init_num,  # 与 env_obs_dims.json 的 enm 槽位对齐

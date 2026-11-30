@@ -75,7 +75,7 @@ if __name__=='__main__':
         K_FACTOR = 16,  # 32 原先振荡太大了
         randomized_birth = 1,
         update_interval_of_batch = 1, # 触发更新至少要经过多少批采样
-        save_interval_of_batch = 5, # 每5,10个batch保存一次（与主方法启动器同口径）
+        save_interval_of_batch = 2, # 每5,10个batch保存一次（与主方法启动器同口径）
         test_interval_dp = int(MAX_DEC_STEPS / NUM_OF_TEST_POINTS), # 按决策点间隔触发周期测试
         num_runs = 3, # 测试回合重复次数  3
         device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu"),
