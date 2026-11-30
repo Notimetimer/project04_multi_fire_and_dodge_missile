@@ -91,13 +91,16 @@ class ChooseStrategyEnv(Battle):
         else:
             mask_output["ego"] = 1
 
-        # 处理敌人，对死掉的敌人写mask
+        # 处理敌人，对死掉的敌人写mask，没有死的敌人计算平均距离
+        avg_dist = []
         for i, enm in enumerate(enm_uavs):
             # 死掉的敌人，加mask和填充，仅仅看不到敌人不会用默认值填充
             if enm.dead:
                 mask_enm[i] = 0
                 full_obs["enm_infos"][i] = copy.deepcopy(self.scaled_init_mod["enm_info"])
-
+            else:
+                avg_dist.append(full_state["enm_infos"][i]["enm_dist"])
+        ego.dist2enm = 300e3 if (not avg_dist) else np.mean(avg_dist)
         # 处理队友，对死掉的队友写mask，
         for i, ally in enumerate(ally_uavs):
             # 死掉的队友，加mask和填充

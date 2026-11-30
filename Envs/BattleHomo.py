@@ -269,10 +269,13 @@ class Battle(object):
             side_word = -1 # 东侧出生，id小则靠西
         else:
             side_word = 1 # 西侧出生，id小则靠东
+        NS = np.random.choice([-1,1])
         for index_in_side in range(num):
             positions.append(birth_state['position'].copy() + np.array([0, 0, side_word]) * ally_dist_init * (
                 num - (index_in_side+1)
-            ))
+            ) +
+            np.array([NS * (-1)**index_in_side, 0, 0]) * ally_dist_init / 2 # 随机向南北偏移
+            )
         return positions
 
     def _v_birth_positions(self, birth_state, num, random_pos, shuffle_seed, ally_dist_init=5e3):
@@ -418,6 +421,7 @@ class Battle(object):
             UAV.side = 'r' if is_red else 'b'
             UAV.color = np.array([1, 0, 0]) if is_red else np.array([0, 0, 1])
             UAV.launched_aim120s = []
+            UAV.dist2enm = 300e3
             birth_state = red_birth_state if is_red else blue_birth_state
             
             if is_red:
@@ -1682,16 +1686,26 @@ class Battle(object):
                     )
                     # 雷达和锁定 Beam 显示
                     if getattr(UAV, 'radar_on', 0)==0:
-                        data_to_send += f"#{send_t:.2f}\n-{UAV.id+1000}\n"
+                        data_to_send += f"#{send_t:.2f}\n-{UAV.id + 1000}\n"
+                        data_to_send += f"#{send_t:.2f}\n-{UAV.id + 2000}\n"
                     else:
                         if getattr(UAV, 'lock_on', 0) == 0 or getattr(UAV, 'current_target_id', None) is None:
                             # 正常探测雷达
                             data_to_send += (
-                                f"{UAV.id+1000},T={loc_LLH[0]:.6f}|{loc_LLH[1]:.6f}|{loc_LLH[2]:.6f}|"
+                                f"{UAV.id + 1000},T={loc_LLH[0]:.6f}|{loc_LLH[1]:.6f}|{loc_LLH[2]:.6f}|"
                                 f"0|{UAV.theta * 180 / pi:.6f}|{UAV.psi * 180 / pi:.6f},"
                                 f"Type=Beam, Color={color},Visible=0.3,Radius=0.0,RadarMode=1,RadarRange=100000, RadarHorizontalBeamwidth=120, RadarVerticalBeamwidth=20\n"
                             )
+                            # 未锁定时删除上一帧可能残留的锁定窄波束(+2000)，
+                            # 否则 Tacview 会把它冻结在旧位置，下次锁定时与新位置连线形成诡异分支
+                            data_to_send += f"#{send_t:.2f}\n-{UAV.id + 2000}\n"
                         else:
+                            # 正常探测雷达
+                            data_to_send += (
+                                f"{UAV.id + 1000},T={loc_LLH[0]:.6f}|{loc_LLH[1]:.6f}|{loc_LLH[2]:.6f}|"
+                                f"0|{UAV.theta * 180 / pi:.6f}|{UAV.psi * 180 / pi:.6f},"
+                                f"Type=Beam, Color={color},Visible=0.1,Radius=0.0,RadarMode=1,RadarRange=100000, RadarHorizontalBeamwidth=120, RadarVerticalBeamwidth=20\n"
+                            )
                             # 锁定时的细光束波束
                             target = self.find_uav_with_id(UAV.current_target_id)
                             delta_pos = target.pos_ - UAV.pos_
@@ -1700,21 +1714,22 @@ class Battle(object):
                             q_epsilon = atan2(delta_pos[1], sqrt(delta_pos[0]**2 + delta_pos[2]**2))
                             
                             data_to_send += (
-                                f"{UAV.id+1000},T={loc_LLH[0]:.6f}|{loc_LLH[1]:.6f}|{loc_LLH[2]:.6f}|"
+                                f"{UAV.id + 2000},T={loc_LLH[0]:.6f}|{loc_LLH[1]:.6f}|{loc_LLH[2]:.6f}|"
                                 f"0|{q_epsilon * 180 / pi:.6f}|{q_beta * 180 / pi:.6f},"
-                                f"Type=Beam, Color={color},Visible=0.7,Radius=0.0,RadarMode=1,RadarRange={dist:.1f}, RadarHorizontalBeamwidth=5, RadarVerticalBeamwidth=5\n"
+                                f"Type=Beam, Color={color},Visible=0.8,Radius=0.0,RadarMode=1,RadarRange={dist:.1f}, RadarHorizontalBeamwidth=2, RadarVerticalBeamwidth=2\n"
                             )
 
                 else:
                     data_to_send += f"#{send_t:.2f}\n-{UAV.id}\n"
                     data_to_send += f"#{send_t:.2f}\n-{UAV.id + 1000}\n"
+                    data_to_send += f"#{send_t:.2f}\n-{UAV.id + 2000}\n"
 
             # 传输导弹信息
             for missile in self.missiles:
                 if hasattr(missile, 'dead') and missile.dead:
                     data_to_send += f"#{send_t:.2f}\n-{missile.id}\n"
                     # 同步移除已经死掉导弹的雷达波束
-                    data_to_send += f"#{send_t:.2f}\n-{missile.id+1000}\n"
+                    data_to_send += f"#{send_t:.2f}\n-{missile.id + 1000}\n"
                 else:
                     # 记录导弹的位置
                     loc_m = NUE2LLH(missile.pos_[0], missile.pos_[1], missile.pos_[2], lon_o=o00[0], lat_o=o00[1],
@@ -1744,14 +1759,14 @@ class Battle(object):
                             q_beta = atan2(delta_pos[2], delta_pos[0])
                             q_epsilon = atan2(delta_pos[1], sqrt(delta_pos[0]**2 + delta_pos[2]**2))
                             data_to_send += (
-                                f"{missile.id+1000},T={loc_m[0]:.6f}|{loc_m[1]:.6f}|{loc_m[2]:.6f}|"
+                                f"{missile.id + 1000},T={loc_m[0]:.6f}|{loc_m[1]:.6f}|{loc_m[2]:.6f}|"
                                 f"0|{q_epsilon * 180 / pi:.6f}|{q_beta * 180 / pi:.6f},"
                                 f"Type=Beam, Color={color},Visible=0.7,Radius=0.0,RadarMode=1,RadarRange={dist:.1f}, RadarHorizontalBeamwidth=5, RadarVerticalBeamwidth=5\n"
                             )
                         else:
                             # 未锁定：正常探测波束
                             data_to_send += (
-                                f"{missile.id+1000},T={loc_m[0]:.6f}|{loc_m[1]:.6f}|{loc_m[2]:.6f}|"
+                                f"{missile.id + 1000},T={loc_m[0]:.6f}|{loc_m[1]:.6f}|{loc_m[2]:.6f}|"
                                 f"0|{missile.theta * 180 / pi:.6f}|{missile.psi * 180 / pi:.6f},"
                                 f"Type=Beam, Color={color},Visible=0.3,Radius=0.0,RadarMode=1,RadarRange={missile.detect_range:.1f}, \
                                     RadarHorizontalBeamwidth={2*np.degrees(missile.sight_angle_max)}, \
@@ -1759,7 +1774,7 @@ class Battle(object):
                             )
                     else:
                         # 导弹存活但雷达关闭/红外弹，移除可能残留的雷达波束可视
-                        data_to_send += f"#{send_t:.2f}\n-{missile.id+1000}\n"
+                        data_to_send += f"#{send_t:.2f}\n-{missile.id + 1000}\n"
 
             self.tacview.send_data_to_client(data_to_send)
 
@@ -1769,10 +1784,11 @@ class Battle(object):
             data_to_send = ''
             for UAV in self.UAVs:
                 data_to_send += f"#{send_t:.2f}\n-{UAV.id}\n"
-                data_to_send += f"#{send_t:.2f}\n-{UAV.id+1000}\n"
+                data_to_send += f"#{send_t:.2f}\n-{UAV.id + 1000}\n"
+                data_to_send += f"#{send_t:.2f}\n-{UAV.id + 2000}\n"
             for missile in self.missiles:
                 data_to_send += f"#{send_t:.2f}\n-{missile.id}\n"
-                data_to_send += f"#{send_t:.2f}\n-{missile.id+1000}\n"
+                data_to_send += f"#{send_t:.2f}\n-{missile.id + 1000}\n"
             self.tacview.send_data_to_client(data_to_send)
         else:
             pass
