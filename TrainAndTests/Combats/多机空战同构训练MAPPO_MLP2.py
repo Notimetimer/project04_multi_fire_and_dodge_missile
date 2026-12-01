@@ -2,7 +2,7 @@ import os, sys
 from _context import *
 # 对比基线训练入口：Actor 换为 Deep Sets 集合池化打分（Algorithms/ActorDeepSets.py），
 # 环境/奖励/观测/规则对手/评测协议与主方法 MAPPO 链路完全一致。
-from TrainAndTests.Combats.CombatMAPPO_parall_homo_MLP2 import *
+from TrainAndTests.Combats.废案.CombatMAPPO_parall_homo_MLP2 import *
 from datetime import datetime
 
 # 指定中断续训的目录。如果为 None，则正常开启新训练。
