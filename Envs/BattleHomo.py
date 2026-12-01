@@ -191,7 +191,7 @@ class Battle(object):
         self.min_alt = 100 # 0.5e3  # 1e3
         self.R_cage0 = getattr(self.args, 'R_cage', R_cage) if hasattr(self.args, 'R_cage') else R_cage
         self.R_cage = self.R_cage0
-        self.RWR_distance = 60e3 # 最大告警距离
+        self.RWR_distance = 30e3 # 最大告警距离 60e3
         self.RWR_ranging_distance = self.RWR_distance # 最大告警可测距
 
 

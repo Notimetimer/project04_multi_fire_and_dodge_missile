@@ -154,7 +154,7 @@ class ChooseStrategyEnv(Battle):
         information_output['enm'] = enm_array
         # 占位符，真正填入数据只能在主循环里
         # information_output['enm_chosen'] = np.zeros(len(enm_array))
-        # 现在环境可以直接给出
+        # 现在环境可以直接给出目标是否有分配导弹
         information_output['enm_chosen'] = np.array([temp["occupied"] for temp in full_obs["enm_infos"]])
 
         # [新增] 同步维护“本方在途导弹的攻击目标集合”，供 combat_terminate_and_reward 的漏选惩罚使用：

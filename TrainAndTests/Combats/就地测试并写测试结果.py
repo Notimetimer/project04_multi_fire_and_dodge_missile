@@ -287,16 +287,31 @@ def _load_done(path):
     return done
 
 
-def _append_rows(path, rows):
-    if not rows:
-        return
-    new_file = not os.path.exists(path)
-    with open(path, 'a', newline='', encoding='utf-8-sig') as f:
+def _record_key(row):
+    """记录唯一键：(batch, scale, rules_num, formation) 相同即视为同一条。"""
+    return (int(row['batch']), int(row['scale']), int(row['rules_num']), row['formation'])
+
+
+def _load_rows_indexed(path):
+    """按唯一键索引已有记录；同键出现多次时保留最后一行（最近一次结果）。"""
+    idx = {}
+    for r in _read_all_rows(path):
+        try:
+            idx[_record_key(r)] = r
+        except (KeyError, ValueError):
+            continue
+    return idx
+
+
+def _write_rows(path, idx):
+    """整表重写（非追加）：键相同的旧行被新结果覆盖，其余行保持原相对顺序。"""
+    tmp = path + '.tmp'
+    with open(tmp, 'w', newline='', encoding='utf-8-sig') as f:
         w = csv.DictWriter(f, fieldnames=_CSV_FIELDS, extrasaction='ignore')
-        if new_file:
-            w.writeheader()
-        w.writerows(rows)
+        w.writeheader()
+        w.writerows(idx.values())
         f.flush()
+    os.replace(tmp, path)
 
 
 def _read_all_rows(path):
@@ -480,11 +495,15 @@ def main():
             if not os.path.exists(p):
                 with open(p, 'w', newline='', encoding='utf-8-sig') as f:
                     csv.DictWriter(f, fieldnames=_CSV_FIELDS).writeheader()
+        # 已有记录按唯一键建索引，新结果同键覆盖，不再追加重复行
+        row_idx = {f: _load_rows_indexed(p) for f, p in writers.items()}
         ctx = mp.get_context('spawn')
         try:
             with ctx.Pool(processes=max(1, min(workers, len(total_tasks)))) as pool:
                 for i, row in enumerate(pool.imap_unordered(_run_one, total_tasks, chunksize=1), 1):
-                    _append_rows(writers[row['formation']], [row])
+                    _fm = row['formation']
+                    row_idx[_fm][_record_key(row)] = row
+                    _write_rows(writers[_fm], row_idx[_fm])
                     tag = 'OK ' if row['status'] == 'ok' else 'ERR'
                     extra = f"score={row['score']:.2f}" if row['status'] == 'ok' \
                         else row['error'][:200].replace('\n', ' ')
