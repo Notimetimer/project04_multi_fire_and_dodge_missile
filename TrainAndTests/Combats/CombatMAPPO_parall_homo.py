@@ -317,6 +317,17 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                             Rewards[id] = sum(reward_dict.values())
                             ep_return += Rewards[id]
                             ep_return_by_id[id] += Rewards[id]
+                            
+                        # # 【内在奖励】：奖励选取“未被跟踪的目标”（只进训练信号，不进 tensorboard）
+                        # if id in Rewards:
+                        #     my_enm_index = target_index_all[id]
+                        #     UAV = env.find_uav_with_id(id)
+                        #     if 0 <= my_enm_index < len(env.BUAVs) \
+                        #             and agent_inputs_[id]["enm_chosen"][my_enm_index] == 0 \
+                        #             and not UAV.dead and not env.BUAVs[my_enm_index].dead:
+                        #         Rewards[id] += env.DENSE_REWARD_WEIGHT * 0.25
+                        
+                        
                     # # 记录训练方漏选状况
                     # if whole_sec and len(env.alive_r_uavs) > 0:
                     #     ignore_num_count += 1
