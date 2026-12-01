@@ -1072,6 +1072,10 @@ def run_MLP_simulation(
 
                 # A. 保存模型（同构单份，无 _uid 后缀）
                 actor_team_key = f"actor_rein{batch_idx}"
+                # 保存过密（s<=3）时，相邻版本几乎等价，全量入池会挤满对手池；
+                # 此时池内只收能被 2*s 整除的编号，落盘仍按 s 全量保存
+                admit_to_pool = (save_interval_of_batch > 3) or \
+                    (batch_idx % (2 * save_interval_of_batch) == 0)
                 if batch_idx % save_interval_of_batch == 0:
                     torch.save(actor.state_dict(), os.path.join(log_dir, f"{actor_team_key}.pt"))
                     torch.save(critic.state_dict(), os.path.join(log_dir, "critic.pt"))
@@ -1079,7 +1083,8 @@ def run_MLP_simulation(
                     # 每次落盘新的 actor_rein 时记录：横轴当前步数，纵轴 actor_rein 后面的数字（batch_idx）
                     logger.add("checkpoint/actor_rein_idx", batch_idx, dec_steps_total)
                     # 只注册已落盘的版本到可用注册表（版本号=batch_idx），保证采样时总能加载到权重
-                    available_opps[actor_team_key] = batch_idx
+                    if admit_to_pool:
+                        available_opps[actor_team_key] = batch_idx
                     # 记录本次落盘对应的决策步数：{actor_rein版本全名: dec_steps_total}，与 checkpoint/actor_rein_idx 同横轴
                     save_point_steps[actor_team_key] = int(dec_steps_total)
                     with open(save_point_json_path, "w", encoding="utf-8") as f:
@@ -1145,7 +1150,7 @@ def run_MLP_simulation(
                     logger.add("Elo/Pool_Total_Size", pool_total, dec_steps_total)
 
                 # B. 精英池维护（容量只对 NN 生效，规则对手永不踢出；不再定期全量重刷）
-                if hist_agent_as_opponent and os.path.exists(os.path.join(log_dir, f"{actor_team_key}.pt")):
+                if hist_agent_as_opponent and admit_to_pool and os.path.exists(os.path.join(log_dir, f"{actor_team_key}.pt")):
                     new_entry_elo = main_agent_elo
                     nn_keys = [k for k in elite_elo_ratings.keys() if not k.startswith("__") and not k.startswith("Rule")]
                     if len(nn_keys) >= MAX_HISTORY_SIZE:

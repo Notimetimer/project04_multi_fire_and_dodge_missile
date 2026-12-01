@@ -210,7 +210,7 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 ego_is_locked = any(temp["locked_by_enm"] for temp in enm_infos)
                 ata_list = [temp["enm_ATA"] for temp in enm_infos]
                 dist_list = [temp["enm_dist"] for temp in enm_infos]
-                min_enm_ATA = min(ata_list)
+                min_enm_ATA = min(ata_list) # 【原有】追踪奖励就角度的近
                 # 最近距离和索引
                 min_enm_dist = min(dist_list)
                 closest_enm_index = dist_list.index(min_enm_dist)
@@ -218,14 +218,10 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 ego_has_lock = False
                 ego_is_locked = False
                 min_enm_ATA = pi / 2
+                closest_enm_index = 0
             
-            # 如果策略选择了目标，就按照目标对应的几何参数给奖励
-            if ego.current_target_id:
-                current_enm_idx = self.id2index(ego.id, ego.current_target_id)
-                current_enm_ATA = enm_infos[current_enm_idx]["enm_ATA"] if enm_infos[current_enm_idx] else None
-            else:
-                current_enm_idx = 0
-                current_enm_ATA = None
+            # 【变更】enm_ATA不再就角度的近，而是就距离的近
+            closest_enm_ATA = enm_infos[closest_enm_index]["enm_ATA"] if enm_infos[closest_enm_index] else None
             
             # 速度奖励（常驻）
             mach = ego.mach
@@ -354,9 +350,9 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 
                 # 没有导弹处于中制导阶段
                 if (not missile_in_mid_term):
-                    if current_enm_ATA is not None:
-                        # 应该只奖励“靠近当前目标“
-                        r_shaping += cos(current_enm_ATA) * DENSE_REWARD_WEIGHT
+                    if closest_enm_ATA is not None:
+                        # 应该只奖励“靠近最近目标“
+                        r_shaping += cos(closest_enm_ATA) * DENSE_REWARD_WEIGHT
                     else:
                         # 奖励指向任何一个目标【fail-safe】
                         r_shaping += cos(min_enm_ATA) * DENSE_REWARD_WEIGHT

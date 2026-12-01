@@ -1497,6 +1497,10 @@ def run_AMAAC_simulation(
 
                 # A. 保存模型（同构单份，无 _uid 后缀）
                 actor_team_key = f"actor_rein{batch_idx}"
+                # 保存过密（s<=3）时，相邻版本几乎等价，全量入池会挤满对手池；
+                # 此时池内只收能被 2*s 整除的编号，落盘仍按 s 全量保存
+                admit_to_pool = (save_interval_of_batch > 3) or \
+                    (batch_idx % (2 * save_interval_of_batch) == 0)
                 if batch_idx % save_interval_of_batch == 0:
                     torch.save(actor.state_dict(), os.path.join(log_dir, f"{actor_team_key}.pt"))
                     torch.save(critic.state_dict(), os.path.join(log_dir, "critic.pt"))
@@ -1508,7 +1512,8 @@ def run_AMAAC_simulation(
                     with open(save_point_json_path, "w", encoding="utf-8") as f:
                         json.dump(save_point_steps, f, ensure_ascii=False, indent=2)
                     # 只注册已落盘的版本，保证自博弈采样对手时总能加载到对应权重
-                    elo_ratings[actor_team_key] = main_agent_elo
+                    if admit_to_pool:
+                        elo_ratings[actor_team_key] = main_agent_elo
 
                 # 清空各学生 id Buffer
                 for uid in red_student_ids:
@@ -1613,7 +1618,7 @@ def run_AMAAC_simulation(
                             print(f"[Pool Cleanup] Kicked weakest: {weakest_history_key} (Elo: {old_elo:.0f}), Current Pool: {len(history_keys)}")
                         
                         #  正式入池
-                        if hist_agent_as_opponent:
+                        if hist_agent_as_opponent and admit_to_pool:
                             elite_elo_ratings[actor_team_key] = main_agent_elo
                             print(f"Accepted {actor_team_key} into Elite Pool.")
 
