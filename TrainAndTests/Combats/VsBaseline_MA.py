@@ -20,6 +20,8 @@ import csv
 import time
 import random
 import re
+import pickle
+import copy
 from math import *
 
 project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -29,7 +31,7 @@ from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import *
 from Math_calculates.sub_of_angles import *
 from BasicRules_Homo import basic_rules
 from Algorithms.ActorWithATTN import ActorWrapper
-from _context import take_some_of_rule_inputs, load_obs_dims, stack_field, load_init_states
+from _context import take_some_of_rule_inputs, load_obs_dims, stack_field, load_init_states, append_experience
 from _context import load_obs_dims, load_init_states
 
 USE_TACVIEW = 2 # 1 动态显示 2 静默写入 acmi_records
@@ -113,6 +115,12 @@ def test_worker(model_state_dict, rules_num,
     # 红方每架飞机各用一个独立 actor（加载同一份权重），按 id 索引；蓝方保持规则
     actor_dict = None
 
+    # save_record=True 时的完整经验采集：LocalTrans 跨场次累积，回合末张量化落盘 pkl
+    LocalTrans = {}
+    fire_hits_log = {}
+    last_Actions = {}
+    Rewards = {}
+
     wins = 0
     loses = 0
     draws = 0
@@ -139,6 +147,14 @@ def test_worker(model_state_dict, rules_num,
             # 初始存活的飞机数量
             initial_alive_r = len(test_env.alive_r_uavs)
             initial_alive_b = len(test_env.alive_b_uavs)
+
+            # 首个 episode 按 reset 后的 UAV_ids 初始化各 id 独立的经验池
+            if save_record and not LocalTrans:
+                for _id in test_env.UAV_ids:
+                    LocalTrans[_id] = {'obs': [], 'states': [], 'actions': [],
+                                       'next_states': [], 'rewards': [], 'dones': [], 'active_masks': []}
+                last_Actions = {id: None for id in test_env.UAV_ids}
+                Rewards = {id: None for id in test_env.UAV_ids}
 
             # 首场 reset 后为每架红机各建一个独立 ActorWrapper 并加载权重，按 id 索引
             if actor_dict is None:
@@ -176,6 +192,14 @@ def test_worker(model_state_dict, rules_num,
             # 各机上一决策步的动作缓存（按 id 保存，供执行阶段逐机取用）
             maneuver_cmds_all = {}
             target_index_all = {}
+
+            # save_record 采集用：上一决策步的 obs/states 快照与导弹计时记录
+            Last_Obs = {id: None for id in test_env.UAV_ids}
+            Last_States = {id: None for id in test_env.UAV_ids}
+            Curr_States = {id: None for id in test_env.UAV_ids}
+            Obs = {id: None for id in test_env.UAV_ids}
+            attacking_records = {id: [] for id in test_env.UAV_ids}
+            tfly_records = {id: [] for id in test_env.UAV_ids}
 
             done = False
 
@@ -216,12 +240,22 @@ def test_worker(model_state_dict, rules_num,
                         agent_obs_records[id]['agent_input'].append(agent_input)
                         agent_obs_records[id]['mask_input'].append(mask_input)
                         agent_obs_records[id]['rule_input'].append(rule_input)
+                        # Critic 全局状态 + 决策快照（仅采集模式多调一次 get_obs）
+                        Curr_States[id], _, _ = test_env.get_obs(id, reward_fn=1)
+                        Obs[id] = copy.deepcopy({"agent_input": agent_input, "mask_input": mask_input,
+                                                 "rule_input": take_some_of_rule_inputs(rule_input)})
 
                 # --- 智能体决策 ---
                 # 判断是否到达了决策点（每 10 步）
                 if steps_of_this_eps % action_cycle_multiplier == 0:
                     for id in test_env.UAV_ids:
                         UAV = test_env.find_uav_with_id(id)
+
+                        # 经验池：上一决策步的 obs/action 配当前 states/reward（上一帧结算得到）
+                        if save_record and Last_Obs[id] is not None and steps_of_this_eps > 0:
+                            LocalTrans[id] = append_experience(LocalTrans[id], Last_Obs[id], Last_States[id],
+                                                               last_Actions[id], Rewards[id], Curr_States[id],
+                                                               done=0, active_mask=not UAV.dead)
 
                         # 决策前把“本轮已被队友选中的敌机”写进本机观测；队长决策时先清空本轮记录
 
@@ -238,6 +272,8 @@ def test_worker(model_state_dict, rules_num,
                             hor = int(actor_out['hor_idx'].item())
                             fire = int(actor_out['fire'].item())
                             enm_idx = int(actor_out['enm_idx'].item())
+                            log_prob_enm = float(actor_out['log_prob_enm'].item())
+                            log_prob_act = float(actor_out['log_prob_act'].item())
                             maneuver_cmds_all[id] = [vert, hor]
                             target_index_all[id] = enm_idx
                             fire_target = enm_idx
@@ -245,6 +281,12 @@ def test_worker(model_state_dict, rules_num,
                         else:
                             # 如果类型是规则智能体而非神经网络
                             fly_action, fire_action, radar_action = basic_rules(rule_inputs_[id], mask_inputs_[id], rules_num=rules_num)
+                            vert = int(fly_action["do"][0])
+                            hor = int(fly_action["do"][1])
+                            fire = int(bool(fire_action["do"]))
+                            enm_idx = int(fly_action["at"])
+                            log_prob_enm = -1e-6
+                            log_prob_act = -1e-6
                             maneuver_cmds_all[id] = fly_action['do']
                             target_index_all[id] = int(fly_action['at'])
                             fire_target = int(fire_action['at'])
@@ -273,6 +315,22 @@ def test_worker(model_state_dict, rules_num,
                         # 雷达全程开
                         test_env.radar_action(id, 1)
 
+                        # 决策瞬间快照，供下一决策步 append_experience 使用
+                        if save_record:
+                            Last_Obs[id] = copy.deepcopy(Obs[id])
+                            Last_States[id] = copy.deepcopy(Curr_States[id])
+                            last_Actions[id] = copy.deepcopy({
+                                "vert": vert, "hor": hor, "fire": fire, "enm_idx": enm_idx,
+                                "log_prob_enm": log_prob_enm, "log_prob_act": log_prob_act,
+                            })
+
+                    # 记录本决策时刻各机的导弹攻击计时（get_obs 已逐机刷新这两个属性）
+                    if save_record:
+                        for id in test_env.UAV_ids:
+                            UAV = test_env.find_uav_with_id(id)
+                            attacking_records[id].append((test_env.t, dict(getattr(UAV, 'attacking_id2times', {}))))
+                            tfly_records[id].append((test_env.t, list(getattr(UAV, 't_fly_list', []))))
+
                 # 循环调用底层控制器，环境更新
                 flight_cmds = {}
                 for id in test_env.UAV_ids:
@@ -288,10 +346,29 @@ def test_worker(model_state_dict, rules_num,
 
                 for id in test_env.UAV_ids: # 每架飞机都调用一遍，保证各自的周期事件都被积累
                     done, reward_dict = test_env.combat_terminate_and_reward(id=id, action_cycle_multiplier=action_cycle_multiplier)
+                    if save_record:
+                        # 结算后刷新 obs/states，作为下一决策步的 next_states 与快照来源
+                        Rewards[id] = sum(reward_dict.values())
+                        agent_input, mask_input, rule_input = test_env.get_obs(id, pomdp=POMDP)
+                        Curr_States[id], _, _ = test_env.get_obs(id, reward_fn=1)
+                        agent_inputs_[id] = agent_input
+                        mask_inputs_[id] = mask_input
+                        rule_inputs_[id] = rule_input
+                        Obs[id] = copy.deepcopy({"agent_input": agent_input, "mask_input": mask_input,
+                                                 "rule_input": take_some_of_rule_inputs(rule_input)})
 
                 '''显示运行轨迹'''
                 # 可视化
                 test_env.render(t_bias=t_bias)
+
+            # 回合结束：补一条 done=1 的终止经验（Last_Obs 为 None 说明本场未产生决策，跳过）
+            if save_record:
+                for id in test_env.UAV_ids:
+                    UAV = test_env.find_uav_with_id(id)
+                    if Last_Obs[id] is not None:
+                        LocalTrans[id] = append_experience(LocalTrans[id], Last_Obs[id], Last_States[id],
+                                                           last_Actions[id], Rewards[id], Curr_States[id],
+                                                           done=1, active_mask=not UAV.dead)
 
             # 结果统计（红方视角）：直接读环境端导出的 r_outcome（1 胜 / -1 负 / 0 平）；
             # 平局且在时限前结束视为双杀（双方同归于尽），超时按剩余机数判 0 也是平
@@ -339,6 +416,58 @@ def test_worker(model_state_dict, rules_num,
                             writer.writerow(['time', 'id', 'dense_reward', 'end_reward', 'event_reward', 'event',
                                             'mask_ally', 'mask_enm'])
                         writer.writerows(event_rows)
+
+                # 保存本回合各机的导弹攻击计时（每个决策时刻一行），每架飞机两个csv
+                # t_fly_list 的列序与对侧 id 表一致（id2index 即敌机 id 在表中的位置）
+                for id in test_env.UAV_ids:
+                    if not attacking_records[id]:
+                        continue
+                    uav = test_env.find_uav_with_id(id)
+                    enemy_ids = test_env.BUAV_ids if uav.side == 'r' else test_env.RUAV_ids
+                    for tag, records, get_row in (
+                        ('Attacking_time_counts', attacking_records[id], lambda rec: [rec.get(tid, '') for tid in enemy_ids]),
+                        ('T_fly_list', tfly_records[id], lambda rec: list(rec)),
+                    ):
+                        csv_path = os.path.join(event_log_dir, f'{tag}{id}.csv')
+                        write_header = not os.path.exists(csv_path)
+                        with open(csv_path, 'a', newline='', encoding='utf-8-sig') as f:
+                            writer = csv.writer(f)
+                            if write_header:
+                                writer.writerow(['time'] + [f'target_{tid}' for tid in enemy_ids])
+                            for t_rec, rec in records:
+                                writer.writerow([t_rec] + get_row(rec))
+
+                # 保存各 agent 的 LocalTrans 张量化版本（增量覆盖，累积所有 episode）
+                for id in test_env.UAV_ids:
+                    lt = LocalTrans[id]
+                    if not lt['obs']:
+                        continue
+                    tensor_lt = {k: stack_field(lt[k]) for k in lt}
+                    save_path = os.path.join(event_log_dir, f'agent{id}_local_trans.pkl')
+                    with open(save_path, 'wb') as f:
+                        pickle.dump(tensor_lt, f)
+                    _obs_enm = tensor_lt['obs'].get('agent_input', {}).get('enm')
+                    _act_hor = tensor_lt['actions'].get('hor')
+                    print(f"[LocalTrans] 已保存: {save_path} "
+                          f"(obs {len(lt['obs'])} 步, "
+                          f"obs.enm {getattr(_obs_enm, 'shape', '?')}, "
+                          f"actions.hor {getattr(_act_hor, 'shape', '?')})")
+
+                # 收集并保存各机开火-命中记录（增量覆盖，累积所有 episode）
+                # fire_obs 为开火瞬间的 agent_input 快照，hit_record 1=命中 0=脱靶
+                for id in test_env.UAV_ids:
+                    UAV = test_env.find_uav_with_id(id)
+                    new_records = getattr(UAV, 'fire_hit_records', [])
+                    if new_records:
+                        fire_hits_log.setdefault(id, []).extend(new_records)
+                        UAV.fire_hit_records = []  # 收集后清空，防止 reset 未重建对象时下一场重复收集
+                    records = fire_hits_log.get(id)
+                    if not records:
+                        continue
+                    tensor_fh = stack_field(records)
+                    save_path = os.path.join(event_log_dir, f'agent{id}_fire_hits.pkl')
+                    with open(save_path, 'wb') as f:
+                        pickle.dump(tensor_fh, f)
 
         result = (wins + 0.5 * draws) / num_runs
         return {
