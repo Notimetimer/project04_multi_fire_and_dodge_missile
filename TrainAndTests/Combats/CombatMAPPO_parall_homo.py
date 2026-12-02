@@ -318,14 +318,14 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                             ep_return += Rewards[id]
                             ep_return_by_id[id] += Rewards[id]
                             
-                        # # 【内在奖励】：奖励选取“未被跟踪的目标”（只进训练信号，不进 tensorboard）
+                        # # 【内在奖励模板】：奖励选取“未被跟踪的目标”（只进训练信号，不进 tensorboard），效果不好，不再启用
                         # if id in Rewards:
                         #     my_enm_index = target_index_all[id]
                         #     UAV = env.find_uav_with_id(id)
                         #     if 0 <= my_enm_index < len(env.BUAVs) \
                         #             and agent_inputs_[id]["enm_chosen"][my_enm_index] == 0 \
                         #             and not UAV.dead and not env.BUAVs[my_enm_index].dead:
-                        #         Rewards[id] += env.DENSE_REWARD_WEIGHT * 0.25
+                        #         Rewards[id] += env.DENSE_REWARD_WEIGHT * 0.2
                         
                         
                     # # 记录训练方漏选状况
@@ -376,9 +376,9 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                 draw = outcome == 0
                 all_dead = all(uav.dead for uav in env.UAVs)
 
-                # 汇总所有飞机的开火样本
+                # 汇总所有飞机的开火样本【改为只汇总训练方】
                 fire_hit_records = []
-                for uav in env.UAVs:
+                for uav in env.RUAVs: # env.UAVs
                     fire_hit_records += uav.fire_hit_records
 
                 # 学生侧每 id 开火/命中统计（只统计已结算：hit_record 1=命中, 0=脱靶；None=未结算的一并丢弃）
