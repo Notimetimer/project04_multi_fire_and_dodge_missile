@@ -352,8 +352,8 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     r_shaping += cos(min_enm_ATA) * DENSE_REWARD_WEIGHT
                     if ammo > 0: # 有弹药，爬高争取发射机会
                         r_shaping += (ego.vu/100) * DENSE_REWARD_WEIGHT
-                    else: # 没有弹药，飞5000m
-                        r_shaping += (-ego.vu/100) * np.sign(ego.alt-5000) * DENSE_REWARD_WEIGHT
+                    else: # 没有弹药，不给上升率奖励
+                        pass # r_shaping += (-ego.vu/100) * np.sign(ego.alt-5000) * DENSE_REWARD_WEIGHT
             
             
             reward_dict["shaping"] = r_shaping
