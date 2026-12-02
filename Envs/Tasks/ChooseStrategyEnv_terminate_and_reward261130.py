@@ -283,18 +283,13 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 if len(egoside_alive_uavs) > len(selected_enm_id):
                     ignored_enm_num = min(len(egoside_alive_uavs), len(enmside_alive_uavs)) - len(selected_enm_id)
                 
-                # FIXME 有问题，重写这段
+                # 惩罚漏选
                 for enm in enmside_alive_uavs:
                     if enm.id not in enm_allocatedIDs and\
                         enm.id not in enm_allocateIDs4missile:
                         r_shaping -= DENSE_REWARD_WEIGHT * 0.15  # 费了半天劲，其实就是如果有敌机没有被选中就扣一点分
                         ignored_enm_num += 1
                 
-                # # # 所有敌机都被选中有奖励
-                # if ignored_enm_num == 0:
-                #     r_shaping += DENSE_REWARD_WEIGHT * 0.15
-                # else:
-                #     r_shaping -= DENSE_REWARD_WEIGHT * 0.15
                 if side == 'r':
                     self.r_ignored_enm_num = ignored_enm_num
                 else:
