@@ -490,17 +490,13 @@ class Battle(object):
         self.RMissileTable = {}
         self.BMissileTable = {}
         self.MissileTable = {}
-        # alive_num 优先级：reset 显式传入 > init_states.json 读取
-        if red_alive_num is None or blue_alive_num is None:
-            # 按 init_states.json 的 alive_num 随机击杀差额飞机，直到该方剩余 alive_num 架存活
-            init_states_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'TrainAndTests', 'Combats', 'init_states.json')
-            with open(init_states_path, 'r', encoding='utf-8') as f:
-                init_states = json.load(f)
-            if red_alive_num is None:
-                red_alive_num = init_states.get('red_alive_num', self.Rnum)
-            if blue_alive_num is None:
-                blue_alive_num = init_states.get('blue_alive_num', self.Bnum)
-        # 击杀选取改为确定性：按 id 升序保留、id 最大的先杀，存活结果与随机种子无关
+        # alive_num 优先级：reset 显式传入 > init_num（默认初始全活）
+        # 环境内部不再读 init_states.json 的 alive_num，外部若需要部分存活开局由调用方显式传入
+        if red_alive_num is None:
+            red_alive_num = red_init_num
+        if blue_alive_num is None:
+            blue_alive_num = blue_init_num
+        # 击杀选取为确定性：按 id 升序保留、id 最大的先杀，存活结果与随机种子无关
         for side_uavs, alive_num in ((self.RUAVs, red_alive_num),
                                      (self.BUAVs, blue_alive_num)):
             kill_num = len(side_uavs) - alive_num
