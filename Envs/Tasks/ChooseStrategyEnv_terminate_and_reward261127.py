@@ -220,7 +220,7 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 ego_has_lock = False
                 ego_is_locked = False
                 min_enm_ATA = max_enm_ATA = mean_enm_ATA = pi / 2
-            
+                closest_enm_index = 0
             # 速度奖励（常驻）
             mach = ego.mach
             r_shaping += (mach-1.0)*2 * DENSE_REWARD_WEIGHT/2
@@ -300,11 +300,6 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 else:
                     self.b_ignored_enm_num = ignored_enm_num
                 
-                # 进入不可逃逸区只有banzai
-                if min_enm_dist <= 18e3:
-                    ATA_closet = ata_list[closest_enm_index]
-                    r_shaping += np.clip(1 - ATA_closet/(pi/3), -1, 1) * DENSE_REWARD_WEIGHT * 3
-                
                 # 制导时
                 if missile_t_fly < 40:
                     # 开火后下高
@@ -350,6 +345,11 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     # elif teammate_dist > 60e3:
                     #     # 过远：距离收缩给正奖励，扩大给惩罚
                     #     r_shaping += (1.0 if teammate_dist <= teammate_dist_prev else -1.0) * DENSE_REWARD_WEIGHT * 0.75 #/1.2
+                
+                # 进入不可逃逸区只有banzai
+                if min_enm_dist <= 18e3:
+                    ATA_closet = ata_list[closest_enm_index]
+                    r_shaping += np.clip(1 - ATA_closet/(pi/3), -1, 1) * DENSE_REWARD_WEIGHT * 3
                 
                 # 没有导弹处于中制导阶段
                 if (not missile_in_mid_term):
