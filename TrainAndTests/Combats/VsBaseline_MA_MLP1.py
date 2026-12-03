@@ -77,7 +77,7 @@ def test_worker(model_state_dict, rules_num,
                 env_args, device_name='cpu', num_runs=3,
                 vertices=None, save_record=False, use_tacview=USE_TACVIEW,
                 dt_move=0.07,
-                dt_maneuver=0.5,
+                dt_maneuver=1,
                 action_cycle_multiplier=1,
                 min_alt_safe=2000,
                 red_init_num=init_cfg['red_init_num'], blue_init_num=init_cfg['blue_init_num'],
@@ -385,7 +385,7 @@ if __name__=='__main__':
 
     args.max_episode_len = 15*60
     args.R_cage = 62.00e3
-    COMBAT_SCALE = 2 # 2~6
+    COMBAT_SCALE = 6 # 2~6
     INIT_FORMATION = 'wedge'  # 初始队形 wall, wedge, v
     
     # 构建场地边界，南北长54km，东西宽100km的长方形边界

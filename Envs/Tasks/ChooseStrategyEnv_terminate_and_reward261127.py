@@ -283,17 +283,27 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 if len(egoside_alive_uavs) > len(selected_enm_id):
                     ignored_enm_num = min(len(egoside_alive_uavs), len(enmside_alive_uavs)) - len(selected_enm_id)
                 
-                # 惩罚漏选
+                # FIXME 有问题，重写这段
                 for enm in enmside_alive_uavs:
                     if enm.id not in enm_allocatedIDs and\
                         enm.id not in enm_allocateIDs4missile:
                         r_shaping -= DENSE_REWARD_WEIGHT * 0.15  # 费了半天劲，其实就是如果有敌机没有被选中就扣一点分
                         ignored_enm_num += 1
                 
+                # # # 所有敌机都被选中有奖励
+                # if ignored_enm_num == 0:
+                #     r_shaping += DENSE_REWARD_WEIGHT * 0.15
+                # else:
+                #     r_shaping -= DENSE_REWARD_WEIGHT * 0.15
                 if side == 'r':
                     self.r_ignored_enm_num = ignored_enm_num
                 else:
                     self.b_ignored_enm_num = ignored_enm_num
+                
+                # 进入不可逃逸区只有banzai
+                if min_enm_dist <= 18e3:
+                    ATA_closet = ata_list[closest_enm_index]
+                    r_shaping += np.clip(1 - ATA_closet/(pi/3), -1, 1) * DENSE_REWARD_WEIGHT * 3
                 
                 # 制导时
                 if missile_t_fly < 40:
@@ -347,8 +357,8 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     r_shaping += cos(min_enm_ATA) * DENSE_REWARD_WEIGHT
                     if ammo > 0: # 有弹药，爬高争取发射机会
                         r_shaping += (ego.vu/100) * DENSE_REWARD_WEIGHT
-                    else: # 没有弹药，不给上升率奖励
-                        pass # r_shaping += (-ego.vu/100) * np.sign(ego.alt-5000) * DENSE_REWARD_WEIGHT
+                    else: # 没有弹药，飞5000m
+                        r_shaping += (-ego.vu/100) * np.sign(ego.alt-5000) * DENSE_REWARD_WEIGHT
             
             
             reward_dict["shaping"] = r_shaping
