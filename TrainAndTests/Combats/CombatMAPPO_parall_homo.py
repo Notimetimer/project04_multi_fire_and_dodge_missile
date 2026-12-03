@@ -318,7 +318,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                             ep_return += Rewards[id]
                             ep_return_by_id[id] += Rewards[id]
                             
-                        # # 【内在奖励】：奖励选取“未被跟踪的目标”（只进训练信号，不进 tensorboard）
+                        # # 【内在奖励模板】：奖励选取“未被跟踪的目标”（只进训练信号，不进 tensorboard），效果不好，不再启用
                         # if id in Rewards:
                         #     my_enm_index = target_index_all[id]
                         #     UAV = env.find_uav_with_id(id)
