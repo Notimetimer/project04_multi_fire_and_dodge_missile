@@ -499,9 +499,9 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                 draw = outcome == 0
                 all_dead = all(uav.dead for uav in env.UAVs)
 
-                # 汇总所有飞机的开火样本【改为只汇总训练方】
+                # 汇总所有飞机的开火样本
                 fire_hit_records = []
-                for uav in env.RUAVs: # env.UAVs
+                for uav in env.UAVs:
                     fire_hit_records += uav.fire_hit_records
 
                 # 学生侧每 id 开火/命中统计（只统计已结算：hit_record 1=命中, 0=脱靶；None=未结算的一并丢弃）
