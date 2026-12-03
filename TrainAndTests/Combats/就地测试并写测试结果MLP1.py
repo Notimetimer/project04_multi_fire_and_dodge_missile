@@ -17,7 +17,7 @@ N_SAMPLED 个 checkpoint，批量对规则智能体测试，补齐曲线。
 5、测试代号，本脚本只实现 orig（对应 VsBaseline_MA.py）；unooc / center 属于其它调用链
 输入变量（命令行或文件内常量覆盖）：
 1、规则对手列表，默认 [1, 3]
-2、对战规模（双方一致）列表，默认 [2, 4, 6]
+2、对战规模（双方一致）列表，默认 [2,3,4,6] # [2, 4, 6]
 3、加载网络参数的目录，运行前在文件内 RUN_DIR 写死（参考 多机空战同构训练MAPPO.py），不自动搜索
 未提到的（弹药挂载、场地顶点、温度等）一律按常量处理。
 
@@ -57,13 +57,13 @@ SUPPORTED_CODES = {'orig': 'VsBaseline_MA.py'}   # unooc / center 属于其它�
 FORMATIONS = ['v', 'wedge', 'wall']              # 初始队形（红蓝一致）
 DT_MANEUVER = 0.5                  # 决策/机动步长（秒）
 N_EPISODES = 5                     # 每个测试点重复场次
-N_SAMPLED = 80                    # 等间距抽取的 checkpoint 数
+N_SAMPLED = 50                    # 等间距抽取的 checkpoint 数
 PARALLEL_WORKERS = 20              # 并行进程数（= 同时在跑的测试点数）
 TEMPERATURE = 0.3                  # 采样温度（与 VsBaseline_MA_with_homo_test.py 一致）
 
 # ============================== 输入变量默认值 ==============================
 RULE_IDS = [1, 3]                  # 规则对手编号
-SCALES = [2, 4, 6]                 # 对战规模（双方一致）
+SCALES = [2,3,4,6] # [2, 4, 6]                 # 对战规模（双方一致）
 # 指定加载网络参数的目录（显式写死，不自动搜索）。切换实验时注释掉一段、放开另一段即可。
 RUN_DIR = os.path.join(r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat",
     r"2MAPPO_homo_MLP1_SLA_1_blackboard_0-run-20261116-203812")

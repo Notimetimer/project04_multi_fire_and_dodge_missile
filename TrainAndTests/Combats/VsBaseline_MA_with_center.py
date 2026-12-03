@@ -473,7 +473,7 @@ if __name__=='__main__':
     # 加载指定训练目录下最新一批 actor（异构：每架红机一份权重，打包为 {id: state_dict}）
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir, 
-                           "2APPO_homo_SLA_1_blackboard_1-run-20261125-130128"
+                           "2APPO_homo_SLA_1_blackboard_1-run-20261203-112406"
                            )
     # 异构命名：actor_rein{batch}_{id}.pt
     actor_files_het = glob.glob(os.path.join(LOG_DIR, "actor_rein*_*.pt"))
@@ -512,7 +512,7 @@ if __name__=='__main__':
     
     stats = test_worker(
         model_state_dict, RULES_NUM, args, num_runs=N_EPISODES, vertices=vertices,
-        dt_maneuver=1,
+        dt_maneuver=0.5,
         red_init_num=AMOUNT_FOR_ONE_SIDE, blue_init_num=AMOUNT_FOR_ONE_SIDE,
         red_alive_num=AMOUNT_FOR_ONE_SIDE, blue_alive_num=AMOUNT_FOR_ONE_SIDE,
         save_record=True, temperature=TEMPERATURE)

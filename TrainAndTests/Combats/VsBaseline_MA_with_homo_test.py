@@ -28,17 +28,17 @@ if __name__=='__main__':
     args = parser.parse_args()
 
     # 测试配置
-    RULES_NUM = 5      # 蓝方规则编号
+    RULES_NUM = 3      # 蓝方规则编号 5
     N_EPISODES = 3    # 测试场次  10
     TEMPERATURE = 0.3  # 采样温度：<1更贪婪（机动/目标选取决策趋于确定）
-    USE_TACVIEW = 2 # 可视化方式
+    USE_TACVIEW = 2 # 可视化方式 1 2
     # enm_chosen 支路独立开关：None 跟随 mask_config.json；0/1 直接覆盖 json（优先级更高）
-    ENM_CHOSEN_OVERRIDE = 1 # None
+    ENM_CHOSEN_OVERRIDE = 1 # None 0
     
     args.max_episode_len = 15*60
     args.R_cage = 62.00e3
-    COMBAT_SCALE = 5 # 2~6
-    INIT_FORMATION = 'wedge'  # 初始队形 wall, wedge, v
+    COMBAT_SCALE = 3 # 2~6
+    INIT_FORMATION = 'wall'  # 初始队形 wall, wedge, v
     
     # 构建场地边界，南北长54km，东西宽100km的长方形边界
     vertices = load_init_states()['vertices']
@@ -46,7 +46,7 @@ if __name__=='__main__':
     # 加载同构训练目录下的单份 actor（CombatMAPPO_parall_homo 产出：actor_rein{batch}.pt）
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir, 
-                           "2APPO_homo_SLA_1_blackboard_1-run-20261127-222955"
+                           "2APPO_homo_SLA_1_blackboard_1-run-20261203-112406"
                            )
     actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*.pt"))
     if not actor_files:

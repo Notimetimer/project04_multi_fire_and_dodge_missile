@@ -447,7 +447,7 @@ if __name__=='__main__':
     
     stats = test_worker(
         model_state_dict, RULES_NUM, args, num_runs=N_EPISODES, vertices=vertices,
-        dt_maneuver=1,
+        dt_maneuver=0.5,
         red_init_num=AMOUNT_FOR_ONE_SIDE, blue_init_num=AMOUNT_FOR_ONE_SIDE,
         red_alive_num=AMOUNT_FOR_ONE_SIDE, blue_alive_num=AMOUNT_FOR_ONE_SIDE,
         save_record=True, temperature=TEMPERATURE)

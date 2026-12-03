@@ -619,7 +619,7 @@ if __name__=='__main__':
         print(f"加载最新同构 actor：batch={loaded_version}（单份权重，所有红机共享）")
     stats = test_worker(
         model_state_dict, RULES_NUM, args, num_runs=N_EPISODES, vertices=vertices,
-        dt_maneuver=1, # 0.5
+        dt_maneuver=0.5, # 0.5
         red_init_num=COMBAT_SCALE, blue_init_num=COMBAT_SCALE,
         red_alive_num=COMBAT_SCALE, blue_alive_num=COMBAT_SCALE,
         red_init_formation = INIT_FORMATION, blue_init_formation = INIT_FORMATION, # 初始队形 wall, wedge, v
