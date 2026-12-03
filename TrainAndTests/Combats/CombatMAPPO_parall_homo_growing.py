@@ -137,6 +137,14 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
             if cmd == 'RUN_EPISODE':
                 student_actor_weights = packet[0]   # 同构单份 state_dict，全队共享
                 opp_name, opp_type, opp_data = packet[1]
+                # 防御：规则对手必须给整数规则编号（BasicRules_Homo 只实现 0..5）；NN 对手必须给非空 dict。
+                # 否则会在 basic_rules 里以 UnboundLocalError 隐晦崩溃，这里提前给出明确错误
+                if opp_type == 'rule' and not isinstance(opp_data, int):
+                    raise TypeError(
+                        f"规则对手 {opp_name} 的 rules_num 必须是 int，实际为 {type(opp_data).__name__}")
+                if opp_type == 'nn' and not isinstance(opp_data, dict):
+                    raise TypeError(
+                        f"NN 对手 {opp_name} 的权重必须是 dict，实际为 {type(opp_data).__name__}")
                 settings = packet[2]
                 action_cycle_multiplier = settings['action_cycle_multiplier']
                 red_init_num = settings.get('red_init_num', init_cfg['red_init_num'])
@@ -191,6 +199,14 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
 
                 # 经验只按学生（红方）id 收集（蓝方为规则或历史 nn，不参与训练）
                 student_ids = [id for id in env.UAV_ids if env.find_uav_with_id(id).side == 'r']
+                # 防御：NN 对手权重必须覆盖当前规模下全部蓝机（蓝机 id = 队内序号 + 201）
+                # 漏包时蓝机会静默走规则分支并被当成 rules_num，这里直接报错定位
+                if opp_type == 'nn':
+                    missing_blue = [bid for bid in env.BUAV_ids if bid not in blue_nn_weights]
+                    if missing_blue:
+                        raise KeyError(
+                            f"NN 对手 {opp_name} 缺少蓝机权重 id: {missing_blue}"
+                            f"（当前 {len(env.BUAV_ids)} 架蓝机，已打包 {sorted(blue_nn_weights.keys())}）")
                 LocalTrans = {id: {'obs': [], 'states': [], 'actions': [],
                                    'next_states': [], 'rewards': [], 'dones': [], 'active_masks': []}
                               for id in student_ids}
@@ -246,9 +262,16 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                                                                    Last_Actions[id], Rewards[id], Curr_States[id],
                                                                    done=0, active_mask=not UAV.dead)
 
-                            if is_student or id in blue_nn_weights:
+                            if is_student or opp_type == 'nn':
                                 # 神经网络决策（红方学生走共享实例 / 蓝方历史 nn 按 id 取）
-                                act_model = student_actor if is_student else actor_dict[id]
+                                # 禁止 fall-back 到规则：对手是 NN 时缺权重会污染在策略数据（离策略），必须立刻报错
+                                if is_student:
+                                    act_model = student_actor
+                                else:
+                                    if id not in actor_dict:
+                                        raise KeyError(
+                                            f"NN 对手 {opp_name} 缺少蓝机 {id} 的策略网络实例，禁止回退到规则")
+                                    act_model = actor_dict[id]
                                 rule_input4actor = stack_field([take_some_of_rule_inputs(rule_inputs_[id])])
                                 with torch.no_grad():
                                     actor_out = act_model.get_action(
@@ -454,6 +477,7 @@ def run_MLP_simulation(
     sigma_elo=400,
     WARM_UP_STEPS=500e3,
     MAX_HISTORY_SIZE=50,
+    pool_kick_temperature=300, # 满员随机淘汰的温度 T（Elo 单位）：越小越倾向踢最弱，越大越接近均匀
     deltaFSP_epsilon=0.8,
     compete_old_rate=0.2,
     K_FACTOR=16,
@@ -721,6 +745,19 @@ def run_MLP_simulation(
     # 主循环
     while True:
         while total_steps_of_maneuver < current_max_steps_of_maneuver:
+            # 课程学习：按训练总进度分段递增规模 2V2 -> 3V3 -> 4V4
+            # stage_scale 是本 batch 的唯一规模来源，worker settings / 学生 id 集合 / tensorboard 均复用它
+            progress = total_steps_of_maneuver / current_max_steps_of_maneuver
+            stage_scale = 2 if progress < 1/3 else (3 if progress < 2/3 else 4)
+            if red_student_ids != list(range(1, stage_scale + 1)):
+                # 规模变化：学生 id 集合扩增，蓝方 NN 对手权重按 id+200 打包也会自动覆盖新增蓝机
+                # 旧规模下尚未更新的经验与新规模形状不兼容（enm/ally 序列长度不同），整体清空避免拼接崩溃
+                red_student_ids = list(range(1, stage_scale + 1))
+                transition_dicts = {uid: copy.deepcopy(empty_transition_dict) for uid in red_student_ids}
+            if getattr(run_MLP_simulation, '_curriculum_last_stage', None) != stage_scale:
+                print(f"\n>>> [Curriculum] Progress {progress:.1%}: 切换训练规模到 {stage_scale}v{stage_scale}")
+                run_MLP_simulation._curriculum_last_stage = stage_scale
+
             # 获取当前学生队共享策略权重 (CPU，单份同构)
             current_actor_weights = {k: v.cpu() for k, v in actor.state_dict().items()}
             do_test_window = 0 #  这个batch默认开始不测试
@@ -863,22 +900,6 @@ def run_MLP_simulation(
                 opp_info = (selected_opponent_name, opp_type, opp_data)
 
                 rb, bb = create_initial_state_worker(randomized_birth)
-                
-                # 课程学习：按训练总进度分段递增规模 2V2 -> 3V3 -> 4V4
-                progress = total_steps_of_maneuver / current_max_steps_of_maneuver
-                if progress < 1/3:
-                    stage_scale = 2
-                elif progress < 2/3:
-                    stage_scale = 3
-                else:
-                    stage_scale = 4
-                # 阶段切换时打印一次提示（用函数属性做跨 batch 幂等检测）
-                if not hasattr(run_MLP_simulation, '_curriculum_last_stage'):
-                    run_MLP_simulation._curriculum_last_stage = None
-                if run_MLP_simulation._curriculum_last_stage != stage_scale:
-                    print(f"\n>>> [Curriculum] Progress {progress:.1%}: 切换训练规模到 {stage_scale}v{stage_scale}")
-                    run_MLP_simulation._curriculum_last_stage = stage_scale
-                
                 settings = {
                     'action_cycle_multiplier': action_cycle_multiplier,
                     'red_birth': rb,
@@ -1050,10 +1071,8 @@ def run_MLP_simulation(
             # logger.add("train/2 ignored_enm_num", batch_ignored_enm_sum / num_workers, dec_steps_total)
             logger.add("agent/ episode_step", batch_idx * num_workers, dec_steps_total)
             logger.add("agent/ batch_step", batch_idx, dec_steps_total)
-            # 当前课程规模 2/3/4（与 settings 里 stage_scale 同公式）
-            _progress = total_steps_of_maneuver / current_max_steps_of_maneuver
-            _cur_stage_scale = 2 if _progress < 1/3 else (3 if _progress < 2/3 else 4)
-            logger.add("agent/ stage_scale", _cur_stage_scale, dec_steps_total)
+            # 当前课程规模 2/3/4（复用本 batch 的 stage_scale）
+            logger.add("agent/ stage_scale", stage_scale, dec_steps_total)
 
             # 更新，保存与维护 (Checkpoint & Pool)
             if batch_idx % update_interval_of_batch == 0 and \
@@ -1090,11 +1109,22 @@ def run_MLP_simulation(
                     
                 # [新增] 开火命中监督更新：从滚动缓冲采样，仅更新 actor.net.fc_bern，不影响机动策略
                 if use_supervised_fire and len(fire_records_buffer) > 100: #  and\
-                    fire_sl_batch = random.sample(list(fire_records_buffer), min(int(supervised_fire_batch_size), len(fire_records_buffer)))
-                    agent.supervised_fire_update(fire_sl_batch, epochs=1, batch_size=int(supervised_fire_batch_size), fire_lr_ratio=1)
-                    logger.add("train_plus/supervised_fire_buffer_size", len(fire_records_buffer), dec_steps_total)
-                    logger.add("train_plus/supervised_fire_samples", batch_fire_supervised, dec_steps_total)
-                    logger.add("train/supervised_fire_loss", getattr(agent, 'last_supervised_fire_loss', 0.0), dec_steps_total)
+                    # 缓冲是跨规模滚动的：不同规模的 enm/ally 序列长度不同，np.stack 无法混合。
+                    # 以最新一条记录的形状（即当前规模）为准过滤，兼容中断续训后残留的旧规模记录
+                    def _fire_obs_shape_key(rec):
+                        obs = rec.get('fire_obs', rec.get('state'))
+                        if obs is None:
+                            return None
+                        return (obs['enm'].shape, obs['ally'].shape)
+                    _ref_shape_key = _fire_obs_shape_key(fire_records_buffer[-1])
+                    _compat_records = [r for r in fire_records_buffer
+                                       if _fire_obs_shape_key(r) == _ref_shape_key and _ref_shape_key is not None]
+                    if len(_compat_records) > 0:
+                        fire_sl_batch = random.sample(_compat_records, min(int(supervised_fire_batch_size), len(_compat_records)))
+                        agent.supervised_fire_update(fire_sl_batch, epochs=1, batch_size=int(supervised_fire_batch_size), fire_lr_ratio=1)
+                        logger.add("train_plus/supervised_fire_buffer_size", len(fire_records_buffer), dec_steps_total)
+                        logger.add("train_plus/supervised_fire_samples", batch_fire_supervised, dec_steps_total)
+                        logger.add("train/supervised_fire_loss", getattr(agent, 'last_supervised_fire_loss', 0.0), dec_steps_total)
 
                 print(f"Step {dec_steps_total}: Batch WinRate {batch_wins}/{num_workers}, ELO {main_agent_elo:.0f}")
 
@@ -1182,17 +1212,24 @@ def run_MLP_simulation(
                     new_entry_elo = main_agent_elo
                     nn_keys = [k for k in elite_elo_ratings.keys() if not k.startswith("__") and not k.startswith("Rule")]
                     if len(nn_keys) >= MAX_HISTORY_SIZE:
-                        # 满员：在 NN 内部按 Elo 踢出最弱；规则永不被踢出
-                        weakest_key = min(nn_keys, key=lambda k: elite_elo_ratings[k])
-                        weakest_elo = elite_elo_ratings[weakest_key]
-                        if new_entry_elo > weakest_elo:
-                            del elite_elo_ratings[weakest_key]
-                            elite_elo_ratings[actor_team_key] = new_entry_elo
-                            print(f"[Pool Cleanup] Kicked {weakest_key} (Elo: {weakest_elo:.0f}), "
-                                  f"accepted {actor_team_key} (Elo: {new_entry_elo:.0f}).")
-                        else:
-                            print(f"[Pool Skip] {actor_team_key} (Elo: {new_entry_elo:.0f}) not stronger "
-                                  f"than weakest NN {weakest_key} (Elo: {weakest_elo:.0f}), skipped.")
+                        # 满员：先把新候选入池，再以"含新候选的最新池"重算均值作为强弱基准，
+                        # 按 softmax(-Elo/T) 在旧快照中加权随机淘汰一个，踢一换一、总容量不变。
+                        # 低于最新池均值越多（越弱）被踢概率越高，但高 Elo 概率也非零；
+                        # 不再与最弱者比较，弱于池内最弱的新快照同样入池，保证学生回落时弱端可以回血。
+                        # 规则对手不在 nn_keys 中，永不参与淘汰
+                        elite_elo_ratings[actor_team_key] = new_entry_elo
+                        old_elos = np.array([elite_elo_ratings[k] for k in nn_keys], dtype=np.float64)
+                        pool_mean = (old_elos.sum() + new_entry_elo) / (len(nn_keys) + 1)
+                        kick_logits = -(old_elos - pool_mean) / float(pool_kick_temperature)
+                        kick_logits -= kick_logits.max()  # softmax 数值稳定
+                        kick_probs = np.exp(kick_logits)
+                        kick_probs /= kick_probs.sum()
+                        kick_idx = int(np.random.choice(len(nn_keys), p=kick_probs))
+                        kick_key = nn_keys[kick_idx]
+                        kick_elo = elite_elo_ratings[kick_key]
+                        del elite_elo_ratings[kick_key]
+                        print(f"[Pool Cleanup] Softmax-kicked {kick_key} (Elo: {kick_elo:.0f}, "
+                              f"p={kick_probs[kick_idx]:.3f}), accepted {actor_team_key} (Elo: {new_entry_elo:.0f}).")
                     else:
                         elite_elo_ratings[actor_team_key] = new_entry_elo
                         print(f"Accepted {actor_team_key} into Elite Pool.")

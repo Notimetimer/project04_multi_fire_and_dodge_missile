@@ -454,6 +454,7 @@ def run_MLP_simulation(
     sigma_elo=400,
     WARM_UP_STEPS=500e3,
     MAX_HISTORY_SIZE=50,
+    pool_kick_temperature=300, # 满员随机淘汰的温度 T（Elo 单位）：越小越倾向踢最弱，越大越接近均匀
     deltaFSP_epsilon=0.8,
     compete_old_rate=0.2,
     K_FACTOR=16,
@@ -1162,17 +1163,24 @@ def run_MLP_simulation(
                     new_entry_elo = main_agent_elo
                     nn_keys = [k for k in elite_elo_ratings.keys() if not k.startswith("__") and not k.startswith("Rule")]
                     if len(nn_keys) >= MAX_HISTORY_SIZE:
-                        # 满员：在 NN 内部按 Elo 踢出最弱；规则永不被踢出
-                        weakest_key = min(nn_keys, key=lambda k: elite_elo_ratings[k])
-                        weakest_elo = elite_elo_ratings[weakest_key]
-                        if new_entry_elo > weakest_elo:
-                            del elite_elo_ratings[weakest_key]
-                            elite_elo_ratings[actor_team_key] = new_entry_elo
-                            print(f"[Pool Cleanup] Kicked {weakest_key} (Elo: {weakest_elo:.0f}), "
-                                  f"accepted {actor_team_key} (Elo: {new_entry_elo:.0f}).")
-                        else:
-                            print(f"[Pool Skip] {actor_team_key} (Elo: {new_entry_elo:.0f}) not stronger "
-                                  f"than weakest NN {weakest_key} (Elo: {weakest_elo:.0f}), skipped.")
+                        # 满员：先把新候选入池，再以"含新候选的最新池"重算均值作为强弱基准，
+                        # 按 softmax(-Elo/T) 在旧快照中加权随机淘汰一个，踢一换一、总容量不变。
+                        # 低于最新池均值越多（越弱）被踢概率越高，但高 Elo 概率也非零；
+                        # 不再与最弱者比较，弱于池内最弱的新快照同样入池，保证学生回落时弱端可以回血。
+                        # 规则对手不在 nn_keys 中，永不参与淘汰
+                        elite_elo_ratings[actor_team_key] = new_entry_elo
+                        old_elos = np.array([elite_elo_ratings[k] for k in nn_keys], dtype=np.float64)
+                        pool_mean = (old_elos.sum() + new_entry_elo) / (len(nn_keys) + 1)
+                        kick_logits = -(old_elos - pool_mean) / float(pool_kick_temperature)
+                        kick_logits -= kick_logits.max()  # softmax 数值稳定
+                        kick_probs = np.exp(kick_logits)
+                        kick_probs /= kick_probs.sum()
+                        kick_idx = int(np.random.choice(len(nn_keys), p=kick_probs))
+                        kick_key = nn_keys[kick_idx]
+                        kick_elo = elite_elo_ratings[kick_key]
+                        del elite_elo_ratings[kick_key]
+                        print(f"[Pool Cleanup] Softmax-kicked {kick_key} (Elo: {kick_elo:.0f}, "
+                              f"p={kick_probs[kick_idx]:.3f}), accepted {actor_team_key} (Elo: {new_entry_elo:.0f}).")
                     else:
                         elite_elo_ratings[actor_team_key] = new_entry_elo
                         print(f"Accepted {actor_team_key} into Elite Pool.")
