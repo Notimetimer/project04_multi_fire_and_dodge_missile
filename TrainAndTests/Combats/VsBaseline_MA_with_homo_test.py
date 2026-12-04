@@ -37,7 +37,7 @@ if __name__=='__main__':
     
     args.max_episode_len = 15*60
     args.R_cage = 62.00e3
-    COMBAT_SCALE = 3 # 2~6
+    COMBAT_SCALE = 6 # 2~6
     INIT_FORMATION = 'wall'  # 初始队形 wall, wedge, v
     
     # 构建场地边界，南北长54km，东西宽100km的长方形边界
@@ -62,7 +62,7 @@ if __name__=='__main__':
     latest_batch = max(homo.keys())
 
     # 加载的版本号
-    loaded_version = latest_batch  # 可手动指定，如 10 550
+    loaded_version = latest_batch  # 可手动指定，如 422 # 
 
     # 单份 state_dict：test_worker 检测到后所有红机共享同一份权重
     model_state_dict = torch.load(homo[loaded_version], map_location='cpu')

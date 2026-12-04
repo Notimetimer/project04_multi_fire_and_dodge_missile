@@ -54,8 +54,8 @@ from _context import load_init_states, load_obs_dims
 # ============================== 输入常量 ==============================
 TEST_CODE = 'orig'                 # 只实现 orig：VsBaseline_MA.py 的 test_worker
 SUPPORTED_CODES = {'orig': 'VsBaseline_MA.py'}   # unooc / center 属于其它调用链，本脚本不支持
-FORMATIONS = ['v', 'wedge', 'wall']              # 初始队形（红蓝一致）
-DT_MANEUVER = 0.5                  # 决策/机动步长（秒）
+FORMATIONS = ['v', 'wall']              # 初始队形（红蓝一致）
+DT_MANEUVER = 1                  # 决策/机动步长（秒）
 N_EPISODES = 5                     # 每个测试点重复场次
 N_SAMPLED = 50                    # 等间距抽取的 checkpoint 数
 PARALLEL_WORKERS = 20              # 并行进程数（= 同时在跑的测试点数）
@@ -66,7 +66,17 @@ RULE_IDS = [1, 3]                  # 规则对手编号
 SCALES = [2,3,4,6] # [2, 4, 6]                 # 对战规模（双方一致）
 # 指定加载网络参数的目录（显式写死，不自动搜索）。切换实验时注释掉一段、放开另一段即可。
 RUN_DIR = os.path.join(r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat",
-    r"2MAPPO_homo_MLP1_SLA_1_blackboard_0-run-20261116-203812")
+    r"2MAPPO_homo_MLP1_SLA_1-run-20261202-223434")
+
+"""
+2MAPPO_homo_MLP1_SLA_1-run-20261202-223434   ()
+2MAPPO_homo_MLP1_SLA_1-run-20261202-231741   ()
+2MAPPO_homo_MLP1_SLA_1-run-20261203-175310   ()
+
+2MAPPO_homo_MLP1_SLA_1-run-20261127-104251
+
+2MAPPO_homo_MLP1_SLA_1_blackboard_0-run-20261116-203812
+"""
 
 # ============================== 其它固定量 ==============================
 DT_MOVE = 0.07
@@ -289,14 +299,24 @@ def _record_key(row):
     return (int(row['batch']), int(row['scale']), int(row['rules_num']), row['formation'])
 
 
+def _row_priority(row):
+    """同键去重优先级：status=ok 永远优先于 failed；同状态取时间戳更晚的一行。"""
+    ok = 1 if row.get('status') == 'ok' else 0
+    return (ok, str(row.get('timestamp', '')))
+
+
 def _load_rows_indexed(path):
-    """按唯一键索引已有记录；同键出现多次时保留最后一行（最近一次结果）。"""
+    """按唯一键索引已有记录：同键多行时 ok 优先、其次取时间戳更晚的，
+    避免已有的成功结果被后来的失败行覆盖（续测时也就不会重复跑已完成的组）。"""
     idx = {}
     for r in _read_all_rows(path):
         try:
-            idx[_record_key(r)] = r
+            key = _record_key(r)
         except (KeyError, ValueError):
             continue
+        old = idx.get(key)
+        if old is None or _row_priority(r) >= _row_priority(old):
+            idx[key] = r
     return idx
 
 

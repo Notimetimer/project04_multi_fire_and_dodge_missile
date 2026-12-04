@@ -39,7 +39,7 @@ np.random.rand = lambda: 0.0 # Force no swap
 env.reset(red_birth_state=DEFAULT_RED_BIRTH_STATE, blue_birth_state=DEFAULT_BLUE_BIRTH_STATE)
 np.random.rand = old_rand
 
-dt_maneuver = 0.5
+DT_MANEUVER = 1
 action_cycle_multiplier = 1
 env.dt_maneuver = dt_maneuver
 

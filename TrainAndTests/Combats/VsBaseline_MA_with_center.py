@@ -462,7 +462,7 @@ if __name__=='__main__':
     RULES_NUM = 5      # 蓝方规则编号
     N_EPISODES = 3    # 测试场次  10
     TEMPERATURE = 0.3  # 采样温度：<1更贪婪（机动/目标选取决策趋于确定）
-    AMOUNT_FOR_ONE_SIDE = 6
+    COMBAT_SCALE = 6
     
     args.max_episode_len = 15*60
     args.R_cage = 62.00e3
@@ -513,8 +513,8 @@ if __name__=='__main__':
     stats = test_worker(
         model_state_dict, RULES_NUM, args, num_runs=N_EPISODES, vertices=vertices,
         dt_maneuver=0.5,
-        red_init_num=AMOUNT_FOR_ONE_SIDE, blue_init_num=AMOUNT_FOR_ONE_SIDE,
-        red_alive_num=AMOUNT_FOR_ONE_SIDE, blue_alive_num=AMOUNT_FOR_ONE_SIDE,
+        red_init_num=COMBAT_SCALE, blue_init_num=COMBAT_SCALE,
+        red_alive_num=COMBAT_SCALE, blue_alive_num=COMBAT_SCALE,
         save_record=True, temperature=TEMPERATURE)
 
     print(f"\n红方(神经网络) vs 蓝方(规则{stats['rules_num']})，共{N_EPISODES}场：")

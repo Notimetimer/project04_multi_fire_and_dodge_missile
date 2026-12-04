@@ -263,6 +263,7 @@ class Battle(object):
 
     def _wedge_birth_positions(self, birth_state, num, random_pos, shuffle_seed, ally_dist_init=5e3):
         """wedge 队形出生点列表（接口预留，待实现）"""
+        ns_list = np.array([0.5, 1.5, -0.5, -1.5])
         positions = []
         # 小id永远更靠近中心，大id更靠后面
         if birth_state['position'][2] > 0: 
@@ -274,7 +275,7 @@ class Battle(object):
             positions.append(birth_state['position'].copy() + np.array([0, 0, side_word]) * ally_dist_init * (
                 num - (index_in_side+1)
             ) +
-            np.array([NS * (-1)**index_in_side, 0, 0]) * ally_dist_init / 2 # 随机向南北偏移
+            np.array([NS * ns_list[index_in_side % 4], 0, 0]) * ally_dist_init / 2 # 随机向南北偏移
             )
         return positions
 
