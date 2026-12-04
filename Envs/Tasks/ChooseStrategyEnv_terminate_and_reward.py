@@ -41,6 +41,7 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
         self.update_entity_alives() # 更新所有飞机和导弹存活情况
         # 奖励权重预置
         DENSE_REWARD_WEIGHT = 0.2   # 密集奖励参考值
+        DIST_SCALE = 2              # 追踪/射后脱离奖励的距离缩放尖锐程度（与奖励模板一致）
         END_REWARD_WEIGHT = 10 # 30   # 结果奖励
         # 事件奖励
         DIE_WEIGHT = -10            # 被击杀
@@ -207,10 +208,14 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
             ego_has_lock = any(temp["enm_locked"] for temp in enm_infos)
             ego_is_locked = any(temp["locked_by_enm"] for temp in enm_infos)
             # 死敌在观测里是填充值（enm_ATA=0，等价于"机头正对敌机"），会把 cos 顶到最大值；
-            # 这里按 mask 把死敌抬到 pi（cos=-1，最差），同时保持 ata_list 与 dist_list 下标对应，min() 只会取到存活敌机
+            # 这里按 mask 把死敌抬到 pi（cos=-1，最差），并保持 ata_list 与 dist_list 下标对应
             ata_list = [max(temp["enm_ATA"], (1 - m) * pi) for temp, m in zip(enm_infos, mask_output['enm'])]
             dist_list = [temp["enm_dist"] for temp in enm_infos]
-            min_enm_ATA = min(ata_list)
+            # 追踪/射后脱离奖励的逐敌机量（模板见 Envs/Tasks/追踪奖励函数调试.py 与 射后脱离奖励函数调试.py）
+            enm_alive_ = np.asarray(mask_output['enm'], dtype=float)   # 存活：死敌为 0
+            enm_dist_ = np.asarray(dist_list, dtype=float)
+            enm_occupied_ = np.asarray([temp["occupied"] for temp in enm_infos], dtype=float)  # 已被队友占用
+            enm_k_dist_ = 2.0 ** (-enm_dist_ * DIST_SCALE / 100e3)     # 距离越近越重要，系数非负
                 
             # 最近距离和索引
             min_enm_dist = min(dist_list)
@@ -293,9 +298,12 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 if missile_t_fly < 40:
                     # 开火后下高
                     r_shaping += (-ego.vu/100) * np.sign(threat_theta-(-pi/4)) * DENSE_REWARD_WEIGHT
-                    # 开火后不要继续指着敌机飞了
-                    if min_enm_ATA < np.radians(15):
-                        r_shaping += - DENSE_REWARD_WEIGHT
+                    # 开火后不要继续指着敌机飞了：射后脱离奖励（只算存活敌机，指向 30° 内为负，按最大距离重要度归一）
+                    egress_k_ = enm_alive_ * enm_k_dist_
+                    egress_ata_ = np.asarray(ata_list, dtype=float)   # 死敌已填充为 pi
+                    egress_raw_ = enm_alive_ * egress_k_ * (egress_ata_ < pi/6) * -1 + (1 - enm_alive_) * 0
+                    egress_scale_ = egress_k_.max() if egress_k_.max() > 0 else 1e8
+                    r_shaping += (egress_raw_.min() / egress_scale_) * DENSE_REWARD_WEIGHT
 
                 # 计算当下包围角，需要双方至少存活一架才算有效
                 if len(egoside_alive_uavs)>0 and len(enmside_alive_uavs)>0:
@@ -348,8 +356,13 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     # else:
                     #     current_ATA = min_enm_ATA
                     
-                    # 奖励指向任何一个目标
-                    r_shaping += cos(min_enm_ATA) * DENSE_REWARD_WEIGHT
+                    # 追踪奖励：只奖励指向未被占用的存活目标（按最大距离重要度归一），死敌按 pi 计
+                    track_avail_ = enm_alive_ * (1 - enm_occupied_)
+                    track_k_ = track_avail_ * enm_k_dist_
+                    track_ata_ = np.asarray(ata_list, dtype=float)   # 死敌已填充为 pi
+                    track_raw_ = track_avail_ * track_k_ * np.cos(track_ata_) + (1 - track_avail_) * -1
+                    track_scale_ = track_k_.max() if track_k_.max() > 0 else 1e8
+                    r_shaping += (track_raw_.max() / track_scale_) * DENSE_REWARD_WEIGHT
                     if ammo > 0: # 有弹药，爬高争取发射机会
                         r_shaping += (ego.vu/100) * DENSE_REWARD_WEIGHT
                     else: # 没有弹药，不给上升率奖励
