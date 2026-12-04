@@ -201,16 +201,10 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
             enm_infos = ego_full_state["enm_infos"]
             ally_infos = ego_full_state["ally_infos"]
             
-            # 敌机全灭或 POMDP 下不可见时 enm_infos 为空：锁定标志取 False，ATA 取中性值 pi/2（cos=0、不触发贴脸惩罚）
-            if enm_infos:
-                ego_has_lock = any(temp["enm_locked"] for temp in enm_infos)
-                ego_is_locked = any(temp["locked_by_enm"] for temp in enm_infos)
-                ata_list = [temp["enm_ATA"] for temp in enm_infos]
-                min_enm_ATA = min(ata_list)
-                
-            else:
-                # 临时严格校验：按当前环境实现，enm_infos 长度恒等于敌方编队规模（死敌只填占位值），不应为空
-                raise RuntimeError("防御分支被触发：enm_infos 为空（敌方编队 0 架）")
+            ego_has_lock = any(temp["enm_locked"] for temp in enm_infos)
+            ego_is_locked = any(temp["locked_by_enm"] for temp in enm_infos)
+            ata_list = [temp["enm_ATA"] for temp in enm_infos]
+            min_enm_ATA = min(ata_list)
             
             # 速度奖励（常驻）
             mach = ego.mach

@@ -209,16 +209,12 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
             ally_infos = ego_full_state["ally_infos"]
             
             # 敌机全灭或 POMDP 下不可见时 enm_infos 为空：锁定标志取 False，ATA 取中性值 pi/2（cos=0、不触发贴脸惩罚）
-            if enm_infos:
-                ego_has_lock = any(temp["enm_locked"] for temp in enm_infos)
-                ego_is_locked = any(temp["locked_by_enm"] for temp in enm_infos)
-                # 死敌在观测里是填充值（enm_ATA=0，等价于"机头正对敌机"），会把 cos 顶到最大值；
-                # 这里按 mask 把死敌抬到 pi（cos=-1，最差），min() 只会取到存活敌机
-                ata_list = [max(temp["enm_ATA"], (1 - m) * pi) for temp, m in zip(enm_infos, mask_output['enm'])]
-                min_enm_ATA = min(ata_list)
-            else:
-                # 临时严格校验：按当前环境实现，enm_infos 长度恒等于敌方编队规模（死敌只填占位值），不应为空
-                raise RuntimeError("防御分支被触发：enm_infos 为空（敌方编队 0 架）")
+            ego_has_lock = any(temp["enm_locked"] for temp in enm_infos)
+            ego_is_locked = any(temp["locked_by_enm"] for temp in enm_infos)
+            # 死敌在观测里是填充值（enm_ATA=0，等价于"机头正对敌机"），会把 cos 顶到最大值；
+            # 这里按 mask 把死敌抬到 pi（cos=-1，最差），min() 只会取到存活敌机
+            ata_list = [max(temp["enm_ATA"], (1 - m) * pi) for temp, m in zip(enm_infos, mask_output['enm'])]
+            min_enm_ATA = min(ata_list)
             
             # 速度奖励（常驻）
             mach = ego.mach
