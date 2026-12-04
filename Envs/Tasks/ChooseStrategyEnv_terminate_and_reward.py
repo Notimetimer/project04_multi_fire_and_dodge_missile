@@ -208,19 +208,18 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
             if enm_infos:
                 ego_has_lock = any(temp["enm_locked"] for temp in enm_infos)
                 ego_is_locked = any(temp["locked_by_enm"] for temp in enm_infos)
-                ata_list = [temp["enm_ATA"] for temp in enm_infos]
+                # 死敌在观测里是填充值（enm_ATA=0，等价于"机头正对敌机"），会把 cos 顶到最大值；
+                # 这里按 mask 把死敌抬到 pi（cos=-1，最差），同时保持 ata_list 与 dist_list 下标对应，min() 只会取到存活敌机
+                ata_list = [max(temp["enm_ATA"], (1 - m) * pi) for temp, m in zip(enm_infos, mask_output['enm'])]
                 dist_list = [temp["enm_dist"] for temp in enm_infos]
                 min_enm_ATA = min(ata_list)
-                max_enm_ATA = max(ata_list)
-                mean_enm_ATA = float(np.mean(ata_list))
+                
                 # 最近距离和索引
                 min_enm_dist = min(dist_list)
                 closest_enm_index = dist_list.index(min_enm_dist)
             else:
-                ego_has_lock = False
-                ego_is_locked = False
-                min_enm_ATA = max_enm_ATA = mean_enm_ATA = pi / 2
-                closest_enm_index = 0
+                # 临时严格校验：按当前环境实现，enm_infos 长度恒等于敌方编队规模（死敌只填占位值），不应为空
+                raise RuntimeError("防御分支被触发：enm_infos 为空（敌方编队 0 架）")
             # 速度奖励（常驻）
             mach = ego.mach
             r_shaping += (mach-1.0)*2 * DENSE_REWARD_WEIGHT/2
@@ -341,16 +340,21 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     #     # 过远：距离收缩给正奖励，扩大给惩罚
                     #     r_shaping += (1.0 if teammate_dist <= teammate_dist_prev else -1.0) * DENSE_REWARD_WEIGHT * 0.75 #/1.2
                 
+                # 进入不可逃逸区只有banzai
+                if min_enm_dist <= 18e3:
+                    ATA_closet = ata_list[closest_enm_index]
+                    r_shaping += np.clip(1 - ATA_closet/(pi/3), -1, 1) * DENSE_REWARD_WEIGHT * 3
+                
                 # 没有导弹处于中制导阶段
                 if (not missile_in_mid_term):
-                    # 太近了就banzai
-                    if min_enm_dist <= 18e3:
-                        current_ATA = ata_list[closest_enm_index]
-                    # 还有段距离就追视线中心附近的目标
-                    else:
-                        current_ATA = min_enm_ATA
+                    # if min_enm_dist <= 18e3:
+                    #     current_ATA = ata_list[closest_enm_index]
+                    # # 还有段距离就追视线中心附近的目标
+                    # else:
+                    #     current_ATA = min_enm_ATA
+                    
                     # 奖励指向任何一个目标
-                    r_shaping += cos(current_ATA) * DENSE_REWARD_WEIGHT
+                    r_shaping += cos(min_enm_ATA) * DENSE_REWARD_WEIGHT
                     if ammo > 0: # 有弹药，爬高争取发射机会
                         r_shaping += (ego.vu/100) * DENSE_REWARD_WEIGHT
                     else: # 没有弹药，不给上升率奖励

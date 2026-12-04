@@ -211,16 +211,13 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 ata_list = [temp["enm_ATA"] for temp in enm_infos]
                 dist_list = [temp["enm_dist"] for temp in enm_infos]
                 min_enm_ATA = min(ata_list)
-                max_enm_ATA = max(ata_list)
-                mean_enm_ATA = float(np.mean(ata_list))
+                
                 # 最近距离和索引
                 min_enm_dist = min(dist_list)
                 closest_enm_index = dist_list.index(min_enm_dist)
             else:
-                ego_has_lock = False
-                ego_is_locked = False
-                min_enm_ATA = max_enm_ATA = mean_enm_ATA = pi / 2
-                closest_enm_index = 0
+                # 临时严格校验：按当前环境实现，enm_infos 长度恒等于敌方编队规模（死敌只填占位值），不应为空
+                raise RuntimeError("防御分支被触发：enm_infos 为空（敌方编队 0 架）")
             # 速度奖励（常驻）
             mach = ego.mach
             r_shaping += (mach-1.0)*2 * DENSE_REWARD_WEIGHT/2

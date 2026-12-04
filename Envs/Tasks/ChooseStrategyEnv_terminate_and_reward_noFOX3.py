@@ -212,14 +212,13 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
             if enm_infos:
                 ego_has_lock = any(temp["enm_locked"] for temp in enm_infos)
                 ego_is_locked = any(temp["locked_by_enm"] for temp in enm_infos)
-                ata_list = [temp["enm_ATA"] for temp in enm_infos]
+                # 死敌在观测里是填充值（enm_ATA=0，等价于"机头正对敌机"），会把 cos 顶到最大值；
+                # 这里按 mask 把死敌抬到 pi（cos=-1，最差），min() 只会取到存活敌机
+                ata_list = [max(temp["enm_ATA"], (1 - m) * pi) for temp, m in zip(enm_infos, mask_output['enm'])]
                 min_enm_ATA = min(ata_list)
-                max_enm_ATA = max(ata_list)
-                mean_enm_ATA = float(np.mean(ata_list))
             else:
-                ego_has_lock = False
-                ego_is_locked = False
-                min_enm_ATA = max_enm_ATA = mean_enm_ATA = pi / 2
+                # 临时严格校验：按当前环境实现，enm_infos 长度恒等于敌方编队规模（死敌只填占位值），不应为空
+                raise RuntimeError("防御分支被触发：enm_infos 为空（敌方编队 0 架）")
             
             # 速度奖励（常驻）
             mach = ego.mach
