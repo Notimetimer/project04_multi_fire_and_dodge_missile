@@ -18,6 +18,15 @@ _MASK_VAL = 1e8                   # 掩码填充值（-inf 量级，保证 softm
 # hor顺序： 前，右前，右，后，左，左前，巡逻
 _EVADE_HOR_MASK = torch.tensor([-1, -1, 0, 0, 0, -1, -1], dtype=torch.float32) * _MASK_VAL
 
+# banzai 锁定：所选目标距离 < BANZAI_DIST（不可逃逸区）、所选目标存在锁定关系（我锁它 / 它锁我）、
+# 且最近一枚导弹已发射超过 BANZAI_COOLDOWN_T 秒（或从未发射）时，
+# 直接锁定 水平=追踪(0) / 垂直=直指目标(1)：先打出去才能脱离，告警与否不参与判断
+BANZAI_DIST = 18e3  # 设置为0可以关闭强制banzai
+BANZAI_HOR_IDX = 0
+BANZAI_VERT_IDX = 1
+BANZAI_COOLDOWN_T = 50   # 开火后释放窗口：刚开过火先不强制，冷却结束后才重新进入 banzai，
+# 设置为1e9可以关闭强制banzai
+
 # # 废弃接口：通过json控制开火是否受SLA控制
 # import json
 # with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'mask_config.json'),
@@ -336,6 +345,33 @@ class pilot(nn.Module):
         delta_fire = (no_ammo.astype(np.float32) * (-_MASK_VAL)).reshape(-1, 1)
         return (torch.as_tensor(no_ammo, dtype=torch.bool, device=device),
                 torch.as_tensor(delta_fire, dtype=torch.float32, device=device))
+
+    def _banzai(self, mini_rule_inputs, batch_size, device):
+        # 向量化：不可逃逸区 + 所选目标存在锁定关系（enm_locked 我锁它 / locked_by_enm 它锁我）
+        # 告警不参与判断（以命换命）；释放只看开火后的时间，打出去才能走
+        enm = mini_rule_inputs.get('enm_info') or {}
+        # RWR = mini_rule_inputs.get('RWR_infos') or {}
+        # warning = np.asarray(RWR.get('warning', np.zeros(batch_size))).reshape(-1).astype(bool)
+        weapon = mini_rule_inputs.get('weapon_infos') or {}
+        ed = np.asarray(enm.get('enm_dist', np.full(batch_size, np.inf))).reshape(-1)
+        el = np.asarray(enm.get('enm_locked', np.zeros(batch_size))).reshape(-1).astype(bool)
+        lb = np.asarray(enm.get('locked_by_enm', np.zeros(batch_size))).reshape(-1).astype(bool)
+        
+        # get_obs 已把 weapon_infos 截断为最近发射的一枚；刚开过火（冷却未到）时先不强制，交给策略做射后脱离
+        t_fly = np.asarray(weapon.get('missile_t_fly', np.full(batch_size, 1e9))).reshape(-1)
+        not_gonna_hit = (t_fly >= BANZAI_COOLDOWN_T)
+        banzai = (ed < BANZAI_DIST) & (el | lb) & not_gonna_hit
+
+        delta_hor = np.zeros((batch_size, HOR_DIM), dtype=np.float32)
+        delta_vert = np.zeros((batch_size, VERT_DIM), dtype=np.float32)
+        if banzai.any():
+            delta_hor[banzai] = -_MASK_VAL
+            delta_hor[banzai, BANZAI_HOR_IDX] = 0
+            delta_vert[banzai] = -_MASK_VAL
+            delta_vert[banzai, BANZAI_VERT_IDX] = 0
+        return (torch.as_tensor(banzai, dtype=torch.bool, device=device),
+                torch.as_tensor(delta_hor, dtype=torch.float32, device=device),
+                torch.as_tensor(delta_vert, dtype=torch.float32, device=device))
         
     def forward(self, selected_info, mini_rule_inputs):
         features = self.backbone(selected_info)
@@ -352,10 +388,16 @@ class pilot(nn.Module):
         out_range_flag, delta_fire_out_range = self._enm_in_range(mini_rule_inputs, B, device)
         just_fired_flag, delta_fire_recent = self._just_fired(mini_rule_inputs, B, device)
         no_ammo_flag, delta_fire_noammo = self._has_ammo(mini_rule_inputs, B, device)
+        banzai_flag, delta_hor_banzai, delta_vert_banzai = self._banzai(mini_rule_inputs, B, device)
 
         # 第一处汇流：hor_logits = pre_hor_logits + delta_evade
         # delta_evade 由 _warning 按威胁方向动态生成；
         hor_logits = pre_hor_logits + delta_hor_evade
+
+        # banzai 锁定优先级最高：整行替换，仅保留 追踪/直指目标
+        if banzai_flag.any():
+            hor_logits = torch.where(banzai_flag.unsqueeze(1), delta_hor_banzai, hor_logits)
+            vert_logits = torch.where(banzai_flag.unsqueeze(1), delta_vert_banzai, vert_logits)
 
         # 第二处汇流：fire_logits += 多源禁火叠加
         fire_logits = fire_logits + delta_fire_out_range + delta_fire_recent + delta_fire_noammo  # (B, 1)

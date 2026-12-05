@@ -344,9 +344,10 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     #     r_shaping += (1.0 if teammate_dist <= teammate_dist_prev else -1.0) * DENSE_REWARD_WEIGHT * 0.75 #/1.2
                 
                 # 进入不可逃逸区只有banzai
-                if min_enm_dist <= 18e3:
-                    ATA_closet = ata_list[closest_enm_index]
-                    r_shaping += np.clip(1 - ATA_closet/(pi/3), -1, 1) * DENSE_REWARD_WEIGHT * 3
+                # 已改为 pilot 内的硬锁定规则（ActorWithATTN.pilot._banzai），不再用奖励引导
+                # if min_enm_dist <= 18e3:
+                #     ATA_closet = ata_list[closest_enm_index]
+                #     r_shaping += np.clip(1 - ATA_closet/(pi/3), -1, 1) * DENSE_REWARD_WEIGHT * 3
                 
                 # 没有导弹处于中制导阶段
                 if (not missile_in_mid_term):

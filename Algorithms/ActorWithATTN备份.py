@@ -440,7 +440,7 @@ class ActorWrapper(nn.Module):
         if enm_idx is not None:
             enm_idx = torch.as_tensor(enm_idx, dtype=torch.long, device=self.device).reshape(-1)
         selected_info, enm_idx, mini_rule_inputs, log_prob_enm, _ = self.selector(
-            packed_agent, packed_mask, rule_inputs, enm_idx=enm_idx, temperature=temperature,
+            packed_agent, packed_mask, rule_inputs, enm_idx=enm_idx #, temperature=temperature,
         )
         pilot_logits = self.pilot(selected_info, mini_rule_inputs)
 
