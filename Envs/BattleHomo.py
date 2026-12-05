@@ -242,8 +242,10 @@ class Battle(object):
     def missiles(self):
         return self.Rmissiles + self.Bmissiles
 
-    def _wall_birth_positions(self, birth_state, num, random_pos, shuffle_seed, ally_dist_init=5e3):
+    def _wall_birth_positions(self, birth_state, num, random_pos, shuffle_seed, ally_dist_init=None):
         """wall 队形：各机间距 ally_dist_init，南北一字排开；random_pos 时打乱队内顺序"""
+        if ally_dist_init is None:
+            ally_dist_init = 5e3
         positions = []
         for index_in_side in range(num):
             # 出生点 (注意：使用 copy 防止修改外部传入的字典数据)
@@ -390,10 +392,13 @@ class Battle(object):
             red_seed, blue_seed = None, None
         else:
             red_seed, blue_seed = seed if isinstance(seed, (tuple, list)) else (seed, seed + 1)
+        # 红蓝双方共用一个初始间距：只抽一次并同时传给两侧，
+        # 避免“先抽红、后抽蓝”在固定种子下把两侧展开度钉成一大一小
+        ally_dist_init = 5e3 # np.random.uniform(5e3, 20e3)
         red_birth_positions = formation_position_funcs[red_init_formation](
-            red_birth_state, self.Rnum, options.get("random_pos"), red_seed)
+            red_birth_state, self.Rnum, options.get("random_pos"), red_seed, ally_dist_init)
         blue_birth_positions = formation_position_funcs[blue_init_formation](
-            blue_birth_state, self.Bnum, options.get("random_pos"), blue_seed)
+            blue_birth_state, self.Bnum, options.get("random_pos"), blue_seed, ally_dist_init)
         
         # 无人机统一初始化
         self.alive_r_uav_avg_pos_ = None # 平均位置
