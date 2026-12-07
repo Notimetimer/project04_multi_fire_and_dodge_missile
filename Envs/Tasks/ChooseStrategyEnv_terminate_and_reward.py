@@ -294,11 +294,11 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     # 开火后下高
                     r_shaping += (-ego.vu/100) * np.sign(threat_theta-(-pi/4)) * DENSE_REWARD_WEIGHT
                     # 开火后不要继续指着敌机飞了：射后脱离奖励（只算存活敌机，指向 30° 内为负，按最大距离重要度归一）
-                    egress_k_ = enm_alive_ * enm_k_dist_
-                    egress_ata_ = np.asarray(ata_list, dtype=float)   # 死敌已填充为 pi
-                    egress_raw_ = enm_alive_ * egress_k_ * (egress_ata_ < pi/6) * -1 + (1 - enm_alive_) * 0
-                    egress_scale_ = egress_k_.max() if egress_k_.max() > 0 else 1e8
-                    r_shaping += (egress_raw_.min() / egress_scale_) * DENSE_REWARD_WEIGHT
+                    extend_k_ = enm_alive_ * enm_k_dist_
+                    extend_ata_ = np.asarray(ata_list, dtype=float)   # 死敌已填充为 pi
+                    extend_raw_ = enm_alive_ * extend_k_ * (extend_ata_ < pi/6) * -1 + (1 - enm_alive_) * 0
+                    extend_scale_ = extend_k_.max() if extend_k_.max() > 0 else 1e8
+                    r_shaping += (extend_raw_.min() / extend_scale_) * DENSE_REWARD_WEIGHT
 
                 # 计算当下包围角，需要双方至少存活一架才算有效
                 if len(egoside_alive_uavs)>0 and len(enmside_alive_uavs)>0:
