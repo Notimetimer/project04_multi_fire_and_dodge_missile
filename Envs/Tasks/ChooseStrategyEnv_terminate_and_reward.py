@@ -292,7 +292,7 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 # 制导时
                 if missile_t_fly < 40:
                     # 开火后下高
-                    r_shaping += (-ego.vu/100) * np.sign(threat_theta-(-pi/4)) * DENSE_REWARD_WEIGHT
+                    r_shaping += (-ego.vu/100) * DENSE_REWARD_WEIGHT #  * np.sign(threat_theta-(-pi/4)) * DENSE_REWARD_WEIGHT
                     # 开火后不要继续指着敌机飞了：射后脱离奖励（只算存活敌机，指向 30° 内为负，按最大距离重要度归一）
                     extend_k_ = enm_alive_ * enm_k_dist_
                     extend_ata_ = np.asarray(ata_list, dtype=float)   # 死敌已填充为 pi
