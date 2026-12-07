@@ -73,7 +73,7 @@ rewards_ = np.zeros([N_enm,n])
 rewards = np.zeros(n)
 for j in range(n): # 本机航向角遍历
     for i in range(N_enm): # 敌机遍历
-        rewards_[i,j] = alive_[i] * k_dist_[i,j] * (ATA_[i,j] < pi/6) * -1 + \
+        rewards_[i,j] = alive_[i] * k_dist_[i,j] * (ATA_[i,j] < pi/4) * -1 + \
                         (1-alive_[i]) * 0
     scale_factor = max(k_dist_[:,j]) if max(k_dist_[:,j]) > 0 else 1e8  # 缩放系数，如果敌机全都死了，应该给奖励0
     rewards[j] = np.min(rewards_[:,j]) / scale_factor
