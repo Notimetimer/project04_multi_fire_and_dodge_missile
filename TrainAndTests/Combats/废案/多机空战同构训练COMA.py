@@ -1,6 +1,6 @@
 import os, sys, runpy
 from _context import *
-from TrainAndTests.Combats.CombatCOMA_parall_homo import *
+from TrainAndTests.Combats.废案.CombatCOMA_parall_homo import *
 from datetime import datetime
 
 # 指定中断续训的目录。如果为 None，则正常开启新训练。

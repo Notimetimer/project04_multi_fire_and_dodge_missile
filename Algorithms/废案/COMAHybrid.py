@@ -39,7 +39,7 @@ from typing import Any, Mapping
 import numpy as np
 import torch
 
-from Algorithms.COMAWrapper import pack_team_arrays
+from Algorithms.废案.COMAWrapper import pack_team_arrays
 
 
 @dataclass(frozen=True)

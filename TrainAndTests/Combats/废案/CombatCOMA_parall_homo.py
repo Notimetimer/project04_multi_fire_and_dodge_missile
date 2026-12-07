@@ -38,8 +38,8 @@ import BasicRules_Homo
 # 必须先import环境再import算法，否则算法可能无法指向设置的算法模块
 from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import ChooseStrategyEnv
 from Algorithms.HanWrapper import HanWrapper
-from Algorithms.COMAWrapper import COMAWrapper
-from Algorithms.COMAHybrid import COMAHybrid
+from Algorithms.废案.COMAWrapper import COMAWrapper
+from Algorithms.废案.COMAHybrid import COMAHybrid
 from Math_calculates.sub_of_angles import sub_of_radian, sub_of_degree
 from Visualize.tensorboard_visualize import TensorBoardLogger
 from SelfPlayCalculation import calculate_expected_score, update_elo, get_opponent_probabilities

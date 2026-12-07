@@ -251,17 +251,18 @@ class ActorWrapper(nn.Module):
             ally = ally.unsqueeze(0)
         B = fixed.shape[0]
 
-        def _mask(key, num):
+        def _mask(key, default_num):
             m = None if mask_inputs is None else mask_inputs.get(key)
             if m is None or np.asarray(m).size == 0:
-                return torch.ones(B, num, dtype=torch.bool, device=device)
+                return torch.ones(B, default_num, dtype=torch.bool, device=device)
             out = torch.as_tensor(np.asarray(m), dtype=torch.bool, device=device)
             if out.ndim == 1:
                 out = out.unsqueeze(0).expand(B, -1)
-            return out.reshape(B, num)
+            return out.reshape(B, -1)   # 宽度随实际实体数变化（课程 2v2/3v3/4v4 共用同一套参数）
 
-        enm_mask = _mask('enm', self.enm_num)
-        ally_mask = _mask('ally', self.ally_num)
+        # 实体数取本批输入张量的实际宽度，而不是构造时 env_obs_dims.json 里的快照值
+        enm_mask = _mask('enm', enm.shape[1])
+        ally_mask = _mask('ally', ally.shape[1])
         return fixed, enm, ally, enm_mask, ally_mask
 
     # ------------------------------------------------------------------ 手工禁火门控
@@ -271,21 +272,22 @@ class ActorWrapper(nn.Module):
         """返回 (B,Ne) bool：True=允许开火。可观测、40°锥、已锁定、仰角<15°、
         距离<100km、30s 冷却、弹药>0、敌机存活。"""
         if not rule_inputs:
-            return torch.ones(B, self.enm_num, dtype=torch.bool, device=device) & enm_mask
+            return torch.ones(B, enm_mask.shape[1], dtype=torch.bool, device=device) & enm_mask
 
+        ne = enm_mask.shape[1]   # 当前批的敌机数（随课程规模变化）
         def _arr(x, default):
             return np.asarray(x if x is not None else default)
 
         enm_infos = rule_inputs.get('enm_infos', {}) or {}
         weapon = rule_inputs.get('weapon_infos', {}) or {}
-        eo = _arr(enm_infos.get('enm_observable'), np.zeros((B, self.enm_num))).reshape(B, self.enm_num)
+        eo = _arr(enm_infos.get('enm_observable'), np.zeros((B, ne))).reshape(B, ne)
         cdp = _arr(enm_infos.get('cos_enm_delta_psi'),
-                   np.full((B, self.enm_num), -1.0)).reshape(B, self.enm_num)
-        el = _arr(enm_infos.get('enm_locked'), np.zeros((B, self.enm_num))).reshape(B, self.enm_num)
+                   np.full((B, ne), -1.0)).reshape(B, ne)
+        el = _arr(enm_infos.get('enm_locked'), np.zeros((B, ne))).reshape(B, ne)
         edt = _arr(enm_infos.get('enm_delta_theta'),
-                   np.full((B, self.enm_num), np.pi)).reshape(B, self.enm_num)
+                   np.full((B, ne), np.pi)).reshape(B, ne)
         ed = _arr(enm_infos.get('enm_dist'),
-                  np.full((B, self.enm_num), 1e9)).reshape(B, self.enm_num)
+                  np.full((B, ne), 1e9)).reshape(B, ne)
         t_fly = _arr(weapon.get('missile_t_fly'), np.full(B, 1e9)).reshape(B)
         ammo = _arr(rule_inputs.get('ammo'), np.zeros(B)).reshape(B)
 
@@ -310,8 +312,9 @@ class ActorWrapper(nn.Module):
         e_self, e_enm, _ = self.encoder(fixed, enm, ally, enm_mask, ally_mask)
         heads = self.pilot(e_self, e_enm)
 
+        ne = enm.shape[1]   # 当前批的敌机数（随课程规模变化）
         tdm_mask = enm_mask.unsqueeze(-1).expand(
-            B, self.enm_num, N_TDM).reshape(B, -1)                        # (B, Ne*N_TDM)
+            B, ne, N_TDM).reshape(B, -1)                                   # (B, Ne*N_TDM)
         maneuver_mask = torch.cat(
             (torch.ones(B, N_TIM, dtype=torch.bool, device=device), tdm_mask), dim=-1)
 
@@ -380,8 +383,9 @@ class ActorWrapper(nn.Module):
                 enm_idx = torch.as_tensor(enm_idx, dtype=torch.long,
                                           device=self.device).reshape(-1)
                 B, A = logits.shape
+                ne = (A - N_TIM) // N_TDM   # TDM 组数 = 当前敌机数
                 restrict = torch.ones(B, A, dtype=torch.bool, device=self.device)
-                for j in range(self.enm_num):
+                for j in range(ne):
                     sl = slice(N_TIM + j * N_TDM, N_TIM + (j + 1) * N_TDM)
                     restrict[:, sl] = (enm_idx == j).unsqueeze(-1)
                 logits = logits.masked_fill(~restrict, -_MASK_VAL)
