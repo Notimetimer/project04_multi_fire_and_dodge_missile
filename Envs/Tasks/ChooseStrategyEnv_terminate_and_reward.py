@@ -274,20 +274,15 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 # if not ego_is_locked and not ego.dead:
                 #     r_shaping += 0.75 * DENSE_REWARD_WEIGHT  # （隐蔽奖励）
                 
-                # 漏选/未选取目标惩罚：如果有alive enm uav没有被己方任何飞机或者导弹选中，全队扣分
+                # 漏选/未选取目标惩罚：全队扣分
                 enm_allocateIDs4missile = [missile.target_id for missile in alive_ally_missiles]
                 selected_enm_id = [enm.id for enm in enmside_alive_uavs if \
                                     (enm.id in enm_allocatedIDs) or (enm.id in enm_allocateIDs4missile)]
-                ignored_enm_num = 0
-                if len(egoside_alive_uavs) > len(selected_enm_id):
-                    ignored_enm_num = min(len(egoside_alive_uavs), len(enmside_alive_uavs)) - len(selected_enm_id)
-                
-                # 惩罚漏选
-                for enm in enmside_alive_uavs:
-                    if enm.id not in enm_allocatedIDs and\
-                        enm.id not in enm_allocateIDs4missile:
-                        r_shaping -= DENSE_REWARD_WEIGHT * 0.15  # 费了半天劲，其实就是如果有敌机没有被选中就扣一点分
-                        ignored_enm_num += 1
+                # 可避免漏选数：友机可覆盖上限 min(N_B, N_R) 减去已选中敌机数，非负截断
+                # 蓝方多于红方时选不全属正常，不计入漏选
+                ignored_enm_num = max(
+                    min(len(egoside_alive_uavs), len(enmside_alive_uavs)) - len(selected_enm_id), 0)
+                r_shaping -= DENSE_REWARD_WEIGHT * 0.15 * ignored_enm_num  # 每架可避免漏选的敌机扣 0.03
                 
                 if side == 'r':
                     self.r_ignored_enm_num = ignored_enm_num
