@@ -17,9 +17,9 @@ USE_SUPERVISED_FIRE = 1 # 开火命中监督更新开关：仅用 fire_obs->hit_
 PPO_WITH_BERN = 0 # 是否开启PPO的开火训练梯度
 
 
-_red_n = load_init_states()['red_alive_num']
+_red_n = load_init_states()["red_init_num"]
 # 试次命名约定 <ALGO>_<env>_<tag>_t<NNN>_s<seed>；批量试次时在 tag 后补 tNNN_sSeed
-mission_name = f'{_red_n}v{load_init_states()["blue_alive_num"]}AMAAC_homo_SLA_{USE_SUPERVISED_FIRE}'
+mission_name = f'{_red_n}v{_red_n}AMAAC_homo_SLA_{USE_SUPERVISED_FIRE}'
 
 # 环境/自博弈/评测协议：与主方法启动器《多机空战同构训练MAPPO.py》逐项对齐，
 # 保证对比公平；算法内部超参取 AMAAC 论文 Table II，差异随 run_config.json 落盘。

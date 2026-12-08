@@ -468,11 +468,10 @@ def test_worker_amaac(model_state_dict, rules_num,
     device = torch.device(device_name)
 
     # 防止传入None
-    if None in [red_init_num, blue_init_num, red_alive_num, blue_alive_num]:
+    if None in [red_init_num, blue_init_num]:
         red_init_num = init_cfg['red_init_num']
         blue_init_num = init_cfg['blue_init_num']
-        red_alive_num = init_cfg['red_alive_num']
-        blue_alive_num = init_cfg['blue_alive_num']
+    
     if red_init_ammo is None:
         red_init_ammo = init_cfg['red_init_ammo']
     if blue_init_ammo is None:
@@ -516,8 +515,8 @@ def test_worker_amaac(model_state_dict, rules_num,
                 seed=(int(np.random.randint(0, 2**31 - 1)), int(np.random.randint(0, 2**31 - 1))),
                 )
             # 初始存活的飞机数量
-            initial_alive_r = len(test_env.alive_r_uavs)
-            initial_alive_b = len(test_env.alive_b_uavs)
+            init_alive_r_in_json = len(test_env.alive_r_uavs)
+            init_alive_b_in_json = len(test_env.alive_b_uavs)
 
             # 首场 reset 后为每架红机各建一个独立 ActorWrapper 并加载权重，按 id 索引
             if actor_dict is None:
@@ -688,8 +687,8 @@ def test_worker_amaac(model_state_dict, rules_num,
 
             # 记录测试方击杀/死亡数
             test_env.update_entity_alives() # 更新存活表
-            R_kill_count += initial_alive_b - len(test_env.alive_b_uavs)
-            B_kill_count += initial_alive_r - len(test_env.alive_r_uavs)
+            R_kill_count += init_alive_b_in_json - len(test_env.alive_b_uavs)
+            B_kill_count += init_alive_r_in_json - len(test_env.alive_r_uavs)
             
             # 仿真残余清理
             test_env.clear_render(t_bias=t_bias)

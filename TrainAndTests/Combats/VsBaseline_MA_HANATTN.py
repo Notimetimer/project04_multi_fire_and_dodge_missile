@@ -98,11 +98,9 @@ def test_worker(model_state_dict, rules_num,
     device = torch.device(device_name)
 
     # 防止传入None
-    if None in [red_init_num, blue_init_num, red_alive_num, blue_alive_num]:
+    if None in [red_init_num, blue_init_num]:
         red_init_num = init_cfg['red_init_num']
         blue_init_num = init_cfg['blue_init_num']
-        red_alive_num = init_cfg['red_alive_num']
-        blue_alive_num = init_cfg['blue_alive_num']
     
     # save_record=False 时不向硬盘写任何东西：tacview 强制关闭、不清空也不生成 pkl/csv
     test_env = ChooseStrategyEnv(env_args, tacview_show=use_tacview if save_record else 0, vertices=vertices)
@@ -143,8 +141,8 @@ def test_worker(model_state_dict, rules_num,
                 red_init_formation = red_init_formation, blue_init_formation = blue_init_formation, # 初始队形
                 )
             # 初始存活的飞机数量
-            initial_alive_r = len(test_env.alive_r_uavs)
-            initial_alive_b = len(test_env.alive_b_uavs)
+            init_alive_r_in_json = len(test_env.alive_r_uavs)
+            init_alive_b_in_json = len(test_env.alive_b_uavs)
 
             # 首场 reset 后为每架红机各建一个独立 ActorWrapper 并加载权重，按 id 索引
             if actor_dict is None:
@@ -315,8 +313,8 @@ def test_worker(model_state_dict, rules_num,
 
             # 记录测试方击杀/死亡数
             test_env.update_entity_alives() # 更新存活表
-            R_kill_count += initial_alive_b - len(test_env.alive_b_uavs)
-            B_kill_count += initial_alive_r - len(test_env.alive_r_uavs)
+            R_kill_count += init_alive_b_in_json - len(test_env.alive_b_uavs)
+            B_kill_count += init_alive_r_in_json - len(test_env.alive_r_uavs)
             
             # 仿真残余清理
             test_env.clear_render(t_bias=t_bias)
@@ -387,7 +385,8 @@ if __name__=='__main__':
     RULES_NUM = 5      # 蓝方规则编号
     N_EPISODES = 3    # 测试场次  10
     TEMPERATURE = 0.3  # 采样温度：<1更贪婪（机动/目标选取决策趋于确定）
-
+    COMBAT_SCALE = 6
+    
     args.max_episode_len = 15*60
     args.R_cage = 62.00e3
 
@@ -399,7 +398,7 @@ if __name__=='__main__':
     # 因此这里用两种都覆盖的模式，避免同构目录被 *_*.pt 模式排除掉。
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir, 
-                           "2MAPPO_homo_HANATTN_SLA_1_blackboard_0-run-20261117-095219"
+                           "4MAPPO_homo_HANATTN_SLA_1_PPO_fire_1-run-20261207-193817"
                            )
     actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*.pt"))
     if not actor_files:
@@ -434,6 +433,9 @@ if __name__=='__main__':
 
     stats = test_worker(
         model_state_dict, RULES_NUM, args, num_runs=N_EPISODES, vertices=vertices,
+        dt_maneuver=0.5,
+        red_init_num=COMBAT_SCALE, blue_init_num=COMBAT_SCALE,
+        red_alive_num=COMBAT_SCALE, blue_alive_num=COMBAT_SCALE,
         save_record=True, temperature=TEMPERATURE)
 
     print(f"\n红方(神经网络) vs 蓝方(规则{stats['rules_num']})，共{N_EPISODES}场：")

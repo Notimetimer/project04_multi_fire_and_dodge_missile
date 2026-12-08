@@ -491,9 +491,9 @@ class Battle(object):
             with open(init_states_path, 'r', encoding='utf-8') as f:
                 init_states = json.load(f)
             if red_alive_num is None:
-                red_alive_num = init_states.get('red_alive_num', self.Rnum)
+                red_alive_num = init_states.get("red_init_num", self.Rnum)
             if blue_alive_num is None:
-                blue_alive_num = init_states.get('blue_alive_num', self.Bnum)
+                blue_alive_num = init_states.get('blue_init_num', self.Bnum)
         # 击杀选取改为确定性：按 id 升序保留、id 最大的先杀，存活结果与随机种子无关
         for side_uavs, alive_num in ((self.RUAVs, red_alive_num),
                                      (self.BUAVs, blue_alive_num)):

@@ -234,15 +234,13 @@ def test_worker(model_state_dict, rules_num,
 
     # 观测中允许保留的敌机数固定为训练规模，直接读取 init_states.json，
     # 不随 test_worker 的 red/blue_init_num、red/blue_alive_num 输入改变
-    initial_alive_r = init_cfg['red_alive_num']
-    initial_alive_b = init_cfg['blue_alive_num']
+    # init_alive_r_in_json = init_cfg["red_alive_num"]
+    # init_alive_b_in_json = init_cfg['blue_alive_num']
 
     # 防止传入None
-    if None in [red_init_num, blue_init_num, red_alive_num, blue_alive_num]:
+    if None in [red_init_num, blue_init_num]:
         red_init_num = init_cfg['red_init_num']
         blue_init_num = init_cfg['blue_init_num']
-        red_alive_num = init_cfg['red_alive_num']
-        blue_alive_num = init_cfg['blue_alive_num']
     
     # save_record=False 时不向硬盘写任何东西：tacview 强制关闭、不清空也不生成 pkl/csv
     test_env = ChooseStrategyEnv(env_args, tacview_show=use_tacview if save_record else 0, vertices=vertices)
@@ -398,7 +396,7 @@ def test_worker(model_state_dict, rules_num,
                         # 可见性截断：只决定「看得见谁」，仍沿用训练规模的敌机数
                         if enm_truncate:
                             _truncate_visible_enm(test_env, id, rule_inputs_[id], mask_inputs_[id],
-                                                  allocatedIDs_r2b, initial_alive_b)
+                                                  allocatedIDs_r2b, init_alive_b_in_json)
                         if UAV.dead:
                             # 死亡机不参与仲裁；第二遍仍走默认采样路径
                             continue
@@ -461,7 +459,7 @@ def test_worker(model_state_dict, rules_num,
                         else:
                             # 蓝方规则：只做原有可见性截断，不参与红方仲裁
                             _truncate_visible_enm(test_env, id, rule_inputs_[id], mask_inputs_[id],
-                                                  allocatedIDs_b2r, initial_alive_r)
+                                                  allocatedIDs_b2r, init_alive_r_in_json)
                             # 如果类型是规则智能体而非神经网络
                             fly_action, fire_action, radar_action = basic_rules(rule_inputs_[id], mask_inputs_[id], rules_num=rules_num)
                             maneuver_cmds_all[id] = fly_action['do']

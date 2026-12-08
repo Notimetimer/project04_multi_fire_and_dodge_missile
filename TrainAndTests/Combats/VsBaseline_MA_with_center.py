@@ -103,7 +103,7 @@ def test_worker(model_state_dict, rules_num,
                 env_args, device_name='cpu', num_runs=3,
                 vertices=None, save_record=False, use_tacview=USE_TACVIEW,
                 dt_move=0.07,
-                dt_maneuver=0.2,
+                dt_maneuver=0.5,
                 action_cycle_multiplier=1,
                 min_alt_safe=2000,
                 red_init_num=init_cfg['red_init_num'], blue_init_num=init_cfg['blue_init_num'],
@@ -125,15 +125,13 @@ def test_worker(model_state_dict, rules_num,
 
     # 观测中允许保留的敌机数固定为训练规模，直接读取 init_states.json，
     # 不随 test_worker 的 red/blue_init_num、red/blue_alive_num 输入改变
-    initial_alive_r = init_cfg['red_alive_num']
-    initial_alive_b = init_cfg['blue_alive_num']
+    # init_alive_r_in_json = init_cfg["red_alive_num"]
+    # init_alive_b_in_json = init_cfg['blue_alive_num']
 
     # 防止传入None
-    if None in [red_init_num, blue_init_num, red_alive_num, blue_alive_num]:
+    if None in [red_init_num, blue_init_num]:
         red_init_num = init_cfg['red_init_num']
         blue_init_num = init_cfg['blue_init_num']
-        red_alive_num = init_cfg['red_alive_num']
-        blue_alive_num = init_cfg['blue_alive_num']
     
     # save_record=False 时不向硬盘写任何东西：tacview 强制关闭、不清空也不生成 pkl/csv
     test_env = ChooseStrategyEnv(env_args, tacview_show=use_tacview if save_record else 0, vertices=vertices)
@@ -294,7 +292,7 @@ def test_worker(model_state_dict, rules_num,
                                 enm_uavs[i].id,
                             )
                         )
-                        visible_enm_num = initial_alive_b if UAV.side == 'r' else initial_alive_r
+                        visible_enm_num = None # init_alive_b_in_json if UAV.side == 'r' else init_alive_r_in_json
                         visible_enm_indices = set(enm_indices[:visible_enm_num])
                         for enm_index in range(len(mask_inputs_[id]['enm'])):
                             if enm_index not in visible_enm_indices:

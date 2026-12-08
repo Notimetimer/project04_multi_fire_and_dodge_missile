@@ -19,7 +19,7 @@ PPO_WITH_BERN = 1 # 是否开启PPO的开火训练梯度
 INIT_FORMATION = 'random'
 
 
-_red_n = load_init_states()['red_alive_num']
+_red_n = load_init_states()["red_init_num"]
 # enm_chosen（队友目标黑板开关）来自 mask_config.json，写进实验名以便区分运行目录
 _ENM_CHOSEN = int(load_mask_config()['enm_chosen'])
 mission_name = f'curr_MAPPO_homo_SLA_{USE_SUPERVISED_FIRE}_blackboard_{_ENM_CHOSEN}_递增'

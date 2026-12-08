@@ -2,11 +2,11 @@
   "red_init_ammo":  4,
   "blue_init_ammo": 4,
 
-  "red_init_num":   2,
-  "blue_init_num":  2,
+  "red_init_num":   4,
+  "blue_init_num":  4,
   
-  "red_alive_num":  2,
-  "blue_alive_num": 2,
+  "red_alive_num":  4,
+  "blue_alive_num": 4,
 
   "vertices": [[60e3, 60e3], [-60e3, 60e3], [-60e3, -60e3], [60e3, -60e3]]
 }

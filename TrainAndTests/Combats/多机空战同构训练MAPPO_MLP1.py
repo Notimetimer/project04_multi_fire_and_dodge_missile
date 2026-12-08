@@ -20,7 +20,7 @@ PPO_WITH_BERN = 1 # 是否开启PPO的开火训练梯度
 INIT_FORMATION = 'random'
 
 
-_red_n = load_init_states()['red_alive_num']
+_red_n = load_init_states()["red_init_num"]
 mission_name = f'{_red_n}MAPPO_homo_MLP1_SLA_{USE_SUPERVISED_FIRE}'
 
 # 超参数（与 多机空战同构训练MAPPO.py 完全一致，便于公平对比）
