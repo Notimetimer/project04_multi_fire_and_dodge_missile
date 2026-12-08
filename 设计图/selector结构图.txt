@@ -1,0 +1,14 @@
+flowchart LR
+    agent_inputs --> ego_info --> self_attention
+    agent_inputs --> ally_info --> self_attention
+    agent_inputs --> enm_info --> self_attention
+    self_attention --> ego_part
+    self_attention --> cross_attention --> ally_part
+    self_attention --> pointer_network --> enm_part
+    pointer_network --> enm_idx
+    pointer_network --> log_prob_enm
+    rule_inputs --> mini_rule_input
+    enm_idx --> mini_rule_input
+    ego_part --> selected_info
+    ally_part --> selected_info
+    enm_part --> selected_info

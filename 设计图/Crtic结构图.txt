@@ -1,0 +1,5 @@
+flowchart LR
+    agent_inputs --> ego_info --> MLP
+    agent_inputs --> ally_info --> CA_ally --> MLP
+    agent_inputs --> enm_info --> CA_enm  --> MLP
+    MLP --> V

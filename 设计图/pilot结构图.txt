@@ -4,18 +4,18 @@ flowchart LR
     mini_rule_inputs --> warning
     mini_rule_inputs --> enm_in_range
     mini_rule_inputs --> just_fired
-    mini_rule_inputs --> has_ammo
-    has_ammo --[if False]-->delta_fire_logits
-    MLP_backbone --> vert_logits
-    MLP_backbone --> pre_hor_logits
+    mini_rule_inputs --> within_no_escape_zone
+    within_no_escape_zone --[if True, override]--> hor_logits
+    within_no_escape_zone --[if True, override]--> vert_logits
+    MLP_backbone --[+]--> vert_logits
+    MLP_backbone --[+]--> hor_logits
     warning --[if True]--> delta_hor_logits_evade
-    pre_hor_logits --> hor_logits
-    delta_hor_logits_evade --> hor_logits
-    MLP_backbone --> fire_logits
+    delta_hor_logits_evade --[+]--> hor_logits
+    MLP_backbone --[+]--> fire_logits
     vert_logits --> pilot_output
     hor_logits --> pilot_output
     fire_logits --> pilot_output
-    enm_in_range --[if False]--> delta_fire_logits
+    enm_in_range --[if False]--> delta_fire_logits[-1e8]
     just_fired --[if True]--> delta_fire_logits
-    delta_fire_logits --> fire_logits
+    delta_fire_logits --[+]--> fire_logits
     pilot_output --> log_prob_act

@@ -10,10 +10,7 @@ flowchart LR
     selected_info --> pilot
     mini_rule_input --> pilot
     pilot --> pilot_output
-    
-    pilot_output --> actor_wrapper
-
-    actor_wrapper-->fire
-    actor_wrapper-->hor_idx
-    actor_wrapper-->vert_idx
-    actor_wrapper-->log_prob_act
+    pilot_output-->fire
+    pilot_output-->hor_idx
+    pilot_output-->vert_idx
+    pilot_output-->log_prob_act
