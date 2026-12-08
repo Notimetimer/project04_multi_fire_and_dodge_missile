@@ -56,7 +56,8 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
         reward_dict = {
             "event": 0,
             "end": 0,
-            "shaping": 0
+            "shaping": 0,
+            "shaping_special": 0,
         }
         # --- [新增] 态势记录 ---
         # 计算是否到达记录周期
@@ -190,7 +191,6 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
             t_now = (int(self.t/60), int(self.t%60))
             # 密集奖励
             r_shaping = 0
-            r_shaping_special = 0
             # 获取信息
             agent_input , mask_output, ego_full_state = self.get_obs(id, reward_fn=1)
             RWR_infos = ego_full_state["RWR_infos"]
@@ -283,9 +283,7 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 # 蓝方多于红方时选不全属正常，不计入漏选
                 ignored_enm_num = max(
                     min(len(egoside_alive_uavs), len(enmside_alive_uavs)) - len(selected_enm_id), 0)
-                temp = - DENSE_REWARD_WEIGHT * 0.15 * ignored_enm_num  # 每架可避免漏选的敌机扣 0.03
-                r_shaping += temp
-                r_shaping_special += temp
+                r_shaping -= DENSE_REWARD_WEIGHT * 0.15 * ignored_enm_num  # 每架可避免漏选的敌机扣 0.03
                 
                 if side == 'r':
                     self.r_ignored_enm_num = ignored_enm_num
@@ -296,14 +294,12 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 if missile_t_fly < 40:
                     # 开火后下高
                     r_shaping += (-ego.vu/100) * DENSE_REWARD_WEIGHT #  * np.sign(threat_theta-(-pi/4)) * DENSE_REWARD_WEIGHT
-                    r_shaping_special += (-ego.vu/100) * DENSE_REWARD_WEIGHT
                     # 开火后不要继续指着敌机飞了：射后脱离奖励（只算存活敌机，指向 30° 内为负，按最大距离重要度归一）
                     extend_k_ = enm_alive_ * enm_k_dist_
                     extend_ata_ = np.asarray(ata_list, dtype=float)   # 死敌已填充为 pi
                     extend_raw_ = enm_alive_ * extend_k_ * (extend_ata_ < pi/6) * -1 + (1 - enm_alive_) * 0
                     extend_scale_ = extend_k_.max() if extend_k_.max() > 0 else 1e8
                     r_shaping += (extend_raw_.min() / extend_scale_) * DENSE_REWARD_WEIGHT
-                    r_shaping_special += (extend_raw_.min() / extend_scale_) * DENSE_REWARD_WEIGHT
 
                 # 计算当下包围角，需要双方至少存活一架才算有效
                 if len(egoside_alive_uavs)>0 and len(enmside_alive_uavs)>0:
@@ -323,8 +319,10 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     delta_last_surr_angle = 0
                 
                 # 疏开奖励
-                r_shaping += 0.4 * np.sign(delta_last_surr_angle) * DENSE_REWARD_WEIGHT
-                r_shaping_special += 0.4 * np.sign(delta_last_surr_angle) * DENSE_REWARD_WEIGHT
+                if delta_last_surr_angle > 0:
+                    r_shaping +=  0.4 * DENSE_REWARD_WEIGHT
+                elif delta_last_surr_angle < 0:
+                    r_shaping += -0.4 * DENSE_REWARD_WEIGHT
                 
                 # 复制到上一步记录中
                 if side == 'r':
@@ -362,7 +360,6 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     track_raw_ = track_avail_ * track_k_ * np.cos(track_ata_) + (1 - track_avail_) * -1
                     track_scale_ = track_k_.max() if track_k_.max() > 0 else 1e8
                     r_shaping += (track_raw_.max() / track_scale_) * DENSE_REWARD_WEIGHT
-                    r_shaping_special += (track_raw_.max() / track_scale_) * DENSE_REWARD_WEIGHT
                     if ammo > 0: # 有弹药，爬高争取发射机会
                         r_shaping += (ego.vu/100) * DENSE_REWARD_WEIGHT
                     else: # 没有弹药，不给上升率奖励
@@ -371,9 +368,6 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
             
             reward_dict["shaping"] = r_shaping
             reward_dict["shaping"] *= (1-ego.dead) # 死了没有密集奖励
-            
-            reward_dict["shaping_special"] = r_shaping_special
-            reward_dict["shaping_special"] *= (1-ego.dead) # 死了没有密集奖励
 
             # 结果奖励
             if outcome is not None:

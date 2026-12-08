@@ -7,7 +7,8 @@ from datetime import datetime
 resume_target_dir = None
 # resume_target_dir = os.path.join(r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat",
 #     r"HanSAC_homo_JPO-run-20261118-202604")
-mission_name = 'HanSAC_homo_JPO'
+SPECIAL_REWARD_INCLUDED = 1  # 是否接收特殊引导奖励
+mission_name = f'HanSAC_homo_JPO_specR_{SPECIAL_REWARD_INCLUDED}'
 
 # 机数统一从 init_states.json 读取（与 MAPPO 链路同源），训练与周期测试共用同一组值
 _init_cfg = load_init_states()
@@ -100,6 +101,7 @@ if __name__ == '__main__':
         fire_buffer_size=1000,         # 论文 |D_f|=1e3
         fire_batch_size=128,
         kI=0.4, kD=0.4,                # kD：机动目标熵占最大熵的比例（0.4；kI 已废弃）
+        special_reward_included=SPECIAL_REWARD_INCLUDED,
     )
     end_time = datetime.now()
     print(f"Simulation end: {end_time.isoformat(sep=' ', timespec='seconds')}")

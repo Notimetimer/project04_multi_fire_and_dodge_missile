@@ -106,7 +106,7 @@ def create_initial_state_worker(randomized=0):
 
 
 def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0.07, pomdp=1, vertices=None, use_tacview=0,
-                   enm_chosen_override=None):
+                   enm_chosen_override=None, special_reward_included=1):
     """采样 worker：红方学生共享一个 ActorWrapper（同构），蓝方为规则或历史 nn（对手）。
     经验只按学生 id 分组保存在内存，堆叠后通过 pipe 传回 master，不写磁盘。"""
     import torch
@@ -314,9 +314,10 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                         done, reward_dict = env.combat_terminate_and_reward(
                             id=id, action_cycle_multiplier=action_cycle_multiplier)
                         if id in Rewards:
-                            Rewards[id] = sum(reward_dict.values())
-                            ep_return += Rewards[id]
-                            ep_return_by_id[id] += Rewards[id]
+                            Rewards[id] = sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
+                                special_reward_included * reward_dict["shaping_special"]
+                            ep_return += sum(reward_dict[k] for k in ["event", "end"])
+                            ep_return_by_id[id] += sum(reward_dict[k] for k in ["event", "end"])
                             
                         # # 【内在奖励模板】：奖励选取“未被跟踪的目标”（只进训练信号，不进 tensorboard），效果不好，不再启用
                         # if id in Rewards:
@@ -475,6 +476,7 @@ def run_MLP_simulation(
     
     init_foramtion_shape = 'wall',
     enm_chosen_override=None,  # enm_chosen 支路开关覆盖：None 跟随 mask_config.json，0/1 直接生效（含 worker 与周期测试）
+    special_reward_included=1, # 是否接收特殊引导奖励
 ):
     """多智能体 MAPPO 训练主函数。
     同构：全队共享一套 ActorWrapper/critic_wrapper/MAPPOHybrid，经验按学生 id 收集、更新前合并。
@@ -607,6 +609,7 @@ def run_MLP_simulation(
                            'pomdp': 1,
                            'vertices': vertices,
                            'enm_chosen_override': enm_chosen_override,
+                           "special_reward_included": special_reward_included,
                        })
         p.start()
         workers.append(p)

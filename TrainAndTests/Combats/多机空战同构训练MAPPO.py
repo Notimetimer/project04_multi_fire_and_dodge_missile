@@ -17,12 +17,12 @@ collape_recover={ # 是否是崩盘后恢复
 USE_SUPERVISED_FIRE = 1 # [新增] 开火命中监督更新开关：仅用 fire_obs->hit_record 监督 fc_bern 头
 PPO_WITH_BERN = 1 # 是否开启PPO的开火训练梯度
 INIT_FORMATION = 'random'
-
+SPECIAL_REWARD_INCLUDED = 1  # 是否接收特殊引导奖励
 
 _red_n = load_init_states()["red_init_num"]
 # enm_chosen（队友目标黑板开关）来自 mask_config.json，写进实验名以便区分运行目录
 _ENM_CHOSEN = int(load_mask_config()['enm_chosen'])
-mission_name = f'{_red_n}APPO_homo_SLA_{USE_SUPERVISED_FIRE}_blackboard_{_ENM_CHOSEN}'
+mission_name = f'{_red_n}APPO_homo_SLA_{USE_SUPERVISED_FIRE}_blackboard_{_ENM_CHOSEN}_specR_{SPECIAL_REWARD_INCLUDED}'
 
 # 超参数
 dt_decide = 2
@@ -89,6 +89,7 @@ if __name__=='__main__':
         ppo_with_bern = PPO_WITH_BERN, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
         
         init_foramtion_shape = INIT_FORMATION,
+        special_reward_included=SPECIAL_REWARD_INCLUDED,
     )
     end_time = datetime.now()
     print(f"Simulation end: {end_time.isoformat(sep=' ', timespec='seconds')}")

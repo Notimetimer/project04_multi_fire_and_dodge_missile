@@ -114,7 +114,8 @@ def create_initial_state_worker(randomized=0):
     return DEFAULT_RED_BIRTH_STATE, DEFAULT_BLUE_BIRTH_STATE
 
 
-def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0.07, pomdp=1, vertices=None, use_tacview=0):
+def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0.07, pomdp=1, vertices=None, use_tacview=0,
+                   special_reward_included=1):
     """采样 worker：红方学生共享一个 ActorWrapper（同构），蓝方为规则或历史 nn（对手）。
     经验只按学生 id 分组保存在内存，堆叠后通过 pipe 传回 master，不写磁盘。"""
     import torch
@@ -320,9 +321,10 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                         done, reward_dict = env.combat_terminate_and_reward(
                             id=id, action_cycle_multiplier=action_cycle_multiplier)
                         if id in Rewards:
-                            Rewards[id] = sum(reward_dict.values())
-                            ep_return += Rewards[id]
-                            ep_return_by_id[id] += Rewards[id]
+                            Rewards[id] = sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
+                                special_reward_included * reward_dict["shaping_special"]
+                            ep_return += sum(reward_dict[k] for k in ["event", "end"])
+                            ep_return_by_id[id] += sum(reward_dict[k] for k in ["event", "end"])
                     # # 记录训练方漏选状况
                     # if whole_sec and len(env.alive_r_uavs) > 0:
                     #     ignore_num_count += 1
@@ -468,6 +470,7 @@ def run_MLP_simulation(
     ppo_with_bern = 1, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
     
     init_foramtion_shape = 'wall',
+    special_reward_included=1, # 是否接收特殊引导奖励
 ):
     """多智能体 MAPPO 训练主函数。
     同构：全队共享一套 ActorWrapper/critic_wrapper/MAPPOHybrid，经验按学生 id 收集、更新前合并。
@@ -599,6 +602,7 @@ def run_MLP_simulation(
                            'dt_move': dt_move,
                            'pomdp': 1,
                            'vertices': vertices,
+                           'special_reward_included': special_reward_included,
                        })
         p.start()
         workers.append(p)

@@ -17,11 +17,12 @@ collape_recover={ # 是否是崩盘后恢复
 
 USE_SUPERVISED_FIRE = 1 # 开火命中监督更新开关：仅用 fire_obs->hit_record 监督 fc_bern 头
 PPO_WITH_BERN = 1 # 是否开启PPO的开火训练梯度
+SPECIAL_REWARD_INCLUDED = 1  # 是否接收特殊引导奖励
 INIT_FORMATION = 'random'
 
 
 _red_n = load_init_states()["red_init_num"]
-mission_name = f'{_red_n}MAPPO_homo_MLP1_SLA_{USE_SUPERVISED_FIRE}'
+mission_name = f'{_red_n}MAPPO_homo_MLP1_SLA_{USE_SUPERVISED_FIRE}_specR_{SPECIAL_REWARD_INCLUDED}'
 
 # 超参数（与 多机空战同构训练MAPPO.py 完全一致，便于公平对比）
 dt_decide = 2
@@ -88,6 +89,7 @@ if __name__=='__main__':
         ppo_with_bern = PPO_WITH_BERN, # 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
         
         init_foramtion_shape = INIT_FORMATION,
+        special_reward_included=SPECIAL_REWARD_INCLUDED,
     )
     end_time = datetime.now()
     print(f"Simulation end: {end_time.isoformat(sep=' ', timespec='seconds')}")

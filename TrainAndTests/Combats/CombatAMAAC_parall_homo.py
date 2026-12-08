@@ -115,7 +115,8 @@ def create_initial_state_worker(randomized=0):
     return DEFAULT_RED_BIRTH_STATE, DEFAULT_BLUE_BIRTH_STATE
 
 
-def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0.07, pomdp=1, vertices=None):
+def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0.07, pomdp=1, vertices=None,
+                   special_reward_included=1):
     """采样 worker：红方学生共享一个 ActorWrapper（同构），蓝方为规则或历史 nn（对手）。
     经验只按学生 id 分组保存在内存，堆叠后通过 pipe 传回 master，不写磁盘。"""
     import torch
@@ -307,9 +308,10 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                         done, reward_dict = env.combat_terminate_and_reward(
                             id=id, action_cycle_multiplier=action_cycle_multiplier)
                         if id in Rewards:
-                            Rewards[id] = sum(reward_dict.values())
-                            ep_return += Rewards[id]
-                            ep_return_by_id[id] += Rewards[id]
+                            Rewards[id] = sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
+                                special_reward_included * reward_dict["shaping_special"]
+                            ep_return += sum(reward_dict[k] for k in ["event", "end"])
+                            ep_return_by_id[id] += sum(reward_dict[k] for k in ["event", "end"])
                     # # 记录训练方漏选状况
                     # if whole_sec and len(env.alive_r_uavs) > 0:
                     #     ignore_num_count += 1
@@ -799,6 +801,7 @@ def run_AMAAC_simulation(
     supervised_fire_buffer_size = 1000, # [新增] 开火记录滚动缓冲容量（FIFO，像off-policy一样滚动更新）
     supervised_fire_batch_size = 128, # [新增] 每次监督更新从缓冲中采样的批大小
     ppo_with_bern = 1, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
+    special_reward_included=1, # 是否接收特殊引导奖励
     
 ):
     """多智能体 AMAAC 训练主函数（骨架复制自主方法 MAPPO 训练器，见文件头说明）。
@@ -900,7 +903,8 @@ def run_AMAAC_simulation(
                 'use_supervised_fire': use_supervised_fire,
                 'supervised_fire_buffer_size': supervised_fire_buffer_size,
                 'supervised_fire_batch_size': supervised_fire_batch_size,
-                'ppo_with_bern': ppo_with_bern, 
+                'ppo_with_bern': ppo_with_bern,
+                'special_reward_included': special_reward_included,
                 'save_interval_of_batch': save_interval_of_batch,
                 'test_interval_dp': test_interval_dp,
             },
@@ -1025,6 +1029,7 @@ def run_AMAAC_simulation(
                            'dt_move': dt_move,
                            'pomdp': 1,
                            'vertices': vertices,
+                           'special_reward_included': special_reward_included,
                        })
         p.start()
         workers.append(p)

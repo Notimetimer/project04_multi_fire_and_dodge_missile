@@ -271,8 +271,8 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
                             id=id, action_cycle_multiplier=action_cycle_multiplier)
                         if id in Rewards:
                             Rewards[id] = sum(reward_dict.values())
-                            ep_return += Rewards[id]
-                            ep_return_by_id[id] += Rewards[id]
+                            ep_return += sum(reward_dict[k] for k in ["event", "end"])
+                            ep_return_by_id[id] += sum(reward_dict[k] for k in ["event", "end"])
 
                 # 最后一帧转移：terminated=环境终结（不 bootstrap），truncated=时限截断（照常 bootstrap）
                 terminated = bool(done) or (not env.running)

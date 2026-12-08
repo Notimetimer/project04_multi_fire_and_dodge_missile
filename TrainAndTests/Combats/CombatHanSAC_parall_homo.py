@@ -43,7 +43,7 @@ import collections
 from _context import *
 import BasicRules_Homo
 # 必须先import环境再import算法，否则算法可能无法指向设置的算法模块
-from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward_noFOX3 import ChooseStrategyEnv
+from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import ChooseStrategyEnv
 from Algorithms.HanWrapper import HanWrapper
 from Algorithms.HANSACHybrid import HANSACHybrid
 from Math_calculates.sub_of_angles import sub_of_radian, sub_of_degree
@@ -96,7 +96,8 @@ def create_initial_state_worker(randomized=0):
     return DEFAULT_RED_BIRTH_STATE, DEFAULT_BLUE_BIRTH_STATE
 
 
-def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0.07, pomdp=1, vertices=None):
+def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0.07, pomdp=1, vertices=None,
+                       special_reward_included=1):
     """SB3 式采样 worker：只执行环境步进，红方学生由 master 集中推理。
 
     协议（对齐 stable-baselines3 SubprocVecEnv 的同步采样）：
@@ -107,7 +108,7 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
     """
     import torch
     import numpy as np
-    from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward_noFOX3 import ChooseStrategyEnv
+    from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import ChooseStrategyEnv
     from Algorithms.HanWrapper import HanWrapper
     from BasicRules_Homo import basic_rules
     from _context import take_some_of_rule_inputs, stack_field, load_obs_dims, load_init_states
@@ -283,10 +284,12 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
                         done, reward_dict = env.combat_terminate_and_reward(
                             id=id, action_cycle_multiplier=action_cycle_multiplier)
                         if id in ep['return_by_id']:
-                            last_reward[id] = sum(reward_dict.values())
-                            ep_return += last_reward[id]
-                            ep['return_by_id'][id] += last_reward[id]
-                    ep['ep_return'] = ep_return
+                            last_reward[id] += sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
+                                special_reward_included * reward_dict["shaping_special"]
+                            sparse_reward = sum(reward_dict[k] for k in ["event", "end"])
+                            ep_return += sparse_reward
+                            ep['return_by_id'][id] += sparse_reward
+                    ep['ep_return'] += ep_return
                     ep['frames'] += 1
 
                 ep['done'] = bool(done)
@@ -370,7 +373,7 @@ def test_worker_han(model_state_dict, rules_num, env_args, device_name='cpu', nu
     import numpy as np
     # [统一测试口径·2026-11-20] 测试局固定为规则对手，并沿用原件（含 FOX3）的奖励定义，
     # 使胜率/KD/奖励在 HanSAC、QMIX、MAPPO 之间横向可比；训练侧 worker 仍用 noFOX3。
-    from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward_noFOX3 import ChooseStrategyEnv
+    from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import ChooseStrategyEnv
     from Algorithms.HanWrapper import HanWrapper
     from BasicRules_Homo import basic_rules
     from _context import take_some_of_rule_inputs, stack_field, load_obs_dims
@@ -543,6 +546,7 @@ def run_HanSAC_simulation(
     fire_buffer_size=1000,      # 论文 |D_f|=1e3
     fire_batch_size=128,        # 论文开火监督批 128
     kI=0.4, kD=0.4,             # kD：机动目标熵占最大熵的比例（0.4）
+    special_reward_included=1,  # 是否接收特殊引导奖励
     **_unused,
 ):
     """HanSAC 主训练函数：离策略 SAC + 开火命中监督（式 35 联合反传）+ 自博弈。"""
@@ -709,7 +713,8 @@ def run_HanSAC_simulation(
         p = mp.Process(target=worker_process_han,
                        kwargs={'rank': i, 'pipe': child_conn, 'args': args,
                                'device_worker': worker_device, 'dt_maneuver': dt_maneuver,
-                               'seed': seed, 'dt_move': dt_move, 'pomdp': 1, 'vertices': vertices})
+                               'seed': seed, 'dt_move': dt_move, 'pomdp': 1, 'vertices': vertices,
+                               'special_reward_included': special_reward_included})
         p.start()
         workers.append(p)
         pipes.append(parent_conn)

@@ -169,8 +169,8 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                             id=id, action_cycle_multiplier=action_cycle_multiplier)
                         if id in Rewards:
                             Rewards[id] = sum(reward_dict.values())
-                            ep_return += Rewards[id]
-                            ep_return_by_id[id] += Rewards[id]
+                            ep_return += sum(reward_dict[k] for k in ["event", "end"])
+                            ep_return_by_id[id] += sum(reward_dict[k] for k in ["event", "end"])
 
                     for id in env.UAV_ids:
                         Curr_States[id], _, _ = env.get_obs(id, reward_fn=1)
