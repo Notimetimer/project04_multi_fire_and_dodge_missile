@@ -199,10 +199,10 @@ class ActorWrapper(nn.Module):
     """Deep Sets baseline 的 actor 封装：对外契约逐项对齐 ActorWithATTN.ActorWrapper。"""
 
     def __init__(self, fixed_dim, enm_shape, ally_shape,
-                 embed_dim=64, hidden_dims=(256, 256), device='cpu', ppo_with_bern=1):
+                 embed_dim=64, hidden_dims=(256, 256), device='cpu', RL_with_bern=1):
         super().__init__()
         self.fixed_dim = fixed_dim
-        self.fire_included_in_rl = bool(ppo_with_bern)
+        self.fire_included_in_rl = bool(RL_with_bern)
         self.enm_shape = enm_shape
         self.ally_shape = ally_shape
         self.enm_num = enm_shape[0]

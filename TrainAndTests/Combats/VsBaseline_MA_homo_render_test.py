@@ -38,7 +38,7 @@ if __name__ == '__main__':
     ACTION_CYCLE_MULTIPLIER = 1
     USE_TACVIEW = 2          # 1 动态显示，2 静默写入 acmi_records，0 关闭
     
-    PPO_WITH_BERN = 1
+    RL_with_bern = 1
     LOADED_VERSION = None    # actor_rein 的 batch 号；None 表示取目录内最新
     SEED = 42
 
@@ -104,7 +104,7 @@ if __name__ == '__main__':
             'red_shuffle_seed': int(np.random.randint(0, 2**31 - 1)),
             'blue_shuffle_seed': int(np.random.randint(0, 2**31 - 1)),
             
-            'ppo_with_bern': PPO_WITH_BERN,
+            'RL_with_bern': RL_with_bern,
         }
         print(f"\n开始第{k}场对抗")
         t0 = time.time()

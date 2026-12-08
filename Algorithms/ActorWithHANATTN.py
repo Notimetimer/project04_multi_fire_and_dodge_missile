@@ -203,7 +203,7 @@ class ActorWrapper(nn.Module):
 
     def __init__(self, fixed_dim, enm_shape, ally_shape,
                  embed_dim=32, attn_layers=2, mlp_hidden=128,
-                 device='cpu', ppo_with_bern=1, **_unused):
+                 device='cpu', RL_with_bern=1, **_unused):
         super().__init__()
         self.fixed_dim = fixed_dim
         self.enm_shape = tuple(enm_shape)
@@ -213,7 +213,7 @@ class ActorWrapper(nn.Module):
         self.ally_num = self.ally_shape[0]
         self.n_maneuver = N_TIM + self.enm_num * N_TDM
         # fire_included_in_rl=0 时 RL 的 log_prob/熵不含 fire 分支（口径同 ActorWithATTN）
-        self.fire_included_in_rl = bool(ppo_with_bern)
+        self.fire_included_in_rl = bool(RL_with_bern)
 
         self.encoder = HANEntityEncoder(
             fixed_dim, self.enm_shape[1], self.ally_shape[1], embed_dim, attn_layers)

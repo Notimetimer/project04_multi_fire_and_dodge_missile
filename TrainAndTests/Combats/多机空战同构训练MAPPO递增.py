@@ -15,7 +15,7 @@ collape_recover={ # 是否是崩盘后恢复
         }
 
 USE_SUPERVISED_FIRE = 1 # [新增] 开火命中监督更新开关：仅用 fire_obs->hit_record 监督 fc_bern 头
-PPO_WITH_BERN = 1 # 是否开启PPO的开火训练梯度
+RL_with_bern = 1 # 是否开启PPO的开火训练梯度
 INIT_FORMATION = 'random'
 
 
@@ -86,7 +86,7 @@ if __name__=='__main__':
         use_supervised_fire = USE_SUPERVISED_FIRE,
         supervised_fire_buffer_size = 1000, # [新增] 开火记录滚动缓冲容量（FIFO，像off-policy一样滚动更新）
         supervised_fire_batch_size = 128, # [新增] 每次监督更新从缓冲中采样的批大小
-        ppo_with_bern = PPO_WITH_BERN, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
+        RL_with_bern = RL_with_bern, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
         
         init_foramtion_shape = INIT_FORMATION,
     )

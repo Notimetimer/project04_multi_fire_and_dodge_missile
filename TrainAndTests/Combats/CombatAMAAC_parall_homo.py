@@ -151,13 +151,13 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                 red_init_ammo = settings.get('red_init_ammo', init_cfg['red_init_ammo'])
                 blue_init_ammo = settings.get('blue_init_ammo', init_cfg['blue_init_ammo'])
                 
-                ppo_with_bern = settings.get('ppo_with_bern', 1)  # 0 时 RL 的 log_prob/熵不含 fire 分支
+                RL_with_bern = settings.get('RL_with_bern', 1)  # 0 时 RL 的 log_prob/熵不含 fire 分支
 
                 # 加载红方学生共享 actor 权重（学生 id 与环境红机 id 一致，全队共用一个实例）
                 if student_actor is None:
                     student_actor = ActorWrapper(
                         fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape,
-                        device=device_worker, ppo_with_bern=ppo_with_bern,
+                        device=device_worker, RL_with_bern=RL_with_bern,
                     )
                 student_actor.load_state_dict(student_actor_weights)
                 student_actor.eval()
@@ -168,7 +168,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                     if id not in actor_dict:
                         actor_dict[id] = ActorWrapper(
                             fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape,
-                            device=device_worker, ppo_with_bern=ppo_with_bern,
+                            device=device_worker, RL_with_bern=RL_with_bern,
                         )
                     actor_dict[id].load_state_dict(sd)
                     actor_dict[id].eval()
@@ -306,7 +306,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                     Curr_States = {}
                     for id in env.UAV_ids:
                         done, reward_dict = env.combat_terminate_and_reward(
-                            id=id, action_cycle_multiplier=action_cycle_multiplier)
+                            id=id, action_cycle_multiplier=action_cycle_multiplier, RL_with_bern=RL_with_bern)
                         if id in Rewards:
                             Rewards[id] = sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
                                 special_reward_included * reward_dict["shaping_special"]
@@ -800,7 +800,7 @@ def run_AMAAC_simulation(
     use_supervised_fire = 0, # [新增] 开火命中监督更新开关：仅用 fire_obs->hit_record 监督 fc_bern 头
     supervised_fire_buffer_size = 1000, # [新增] 开火记录滚动缓冲容量（FIFO，像off-policy一样滚动更新）
     supervised_fire_batch_size = 128, # [新增] 每次监督更新从缓冲中采样的批大小
-    ppo_with_bern = 1, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
+    RL_with_bern = 1, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
     special_reward_included=1, # 是否接收特殊引导奖励
     
 ):
@@ -847,7 +847,7 @@ def run_AMAAC_simulation(
     # 4. 全队共享一套 actor/critic/MAPPOHybrid（完全同构）
     actor = ActorWrapper(
         fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape, device=device,
-        ppo_with_bern=ppo_with_bern)
+        RL_with_bern=RL_with_bern)
     critic = critic_wrapper(
         fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape, device=device)
     agent = MAPPOHybrid(
@@ -903,7 +903,7 @@ def run_AMAAC_simulation(
                 'use_supervised_fire': use_supervised_fire,
                 'supervised_fire_buffer_size': supervised_fire_buffer_size,
                 'supervised_fire_batch_size': supervised_fire_batch_size,
-                'ppo_with_bern': ppo_with_bern,
+                'RL_with_bern': RL_with_bern,
                 'special_reward_included': special_reward_included,
                 'save_interval_of_batch': save_interval_of_batch,
                 'test_interval_dp': test_interval_dp,
@@ -1290,7 +1290,7 @@ def run_AMAAC_simulation(
                     'red_shuffle_seed': int(np.random.randint(0, 2**31 - 1)),
                     'blue_shuffle_seed': int(np.random.randint(0, 2**31 - 1)),
                     
-                    'ppo_with_bern': ppo_with_bern,
+                    'RL_with_bern': RL_with_bern,
                 }
 
                 pipes[rank].send(('RUN_EPISODE', (current_actor_weights, opp_info, settings)))
@@ -1726,7 +1726,7 @@ if __name__ == '__main__':
     collape_recover = {"collapsed": False, "best_actor_name": None, "actor_frozen_batchs": 5}
     USE_SUPERVISED_FIRE = 1   # 开火命中监督更新（协议同主方法）
     
-    PPO_WITH_BERN = 1         # PPO 更新含开火头（协议同主方法）
+    RL_with_bern = 1         # PPO 更新含开火头（协议同主方法）
     mission_name = 'AMAAC_homo'  # 批量试次时改为 AMAAC_2v2_<tag>_t<NNN>_s<seed>
     dt_decide = 2
     dt_maneuver = 2
@@ -1773,7 +1773,7 @@ if __name__ == '__main__':
         use_supervised_fire=USE_SUPERVISED_FIRE,
         supervised_fire_buffer_size=1000,
         supervised_fire_batch_size=128,
-        ppo_with_bern=PPO_WITH_BERN,
+        RL_with_bern=RL_with_bern,
         
     )
     print(f"Simulation end: {datetime.datetime.now().isoformat(sep=' ', timespec='seconds')}, "

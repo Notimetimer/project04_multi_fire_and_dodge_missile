@@ -19,7 +19,7 @@
   策略损失（不进入熵目标），因此 RL 梯度可以更新独立 fire_head；Lf（式 28）只做 BCE 且 backbone
   已 detach，梯度只落在 fire_head（与 PPO 的 supervised_fire_update 同口径）。
 - [A 方案·2026-11-18] 开火头已从 RL 策略梯度中移除：actor 步对 pi_joint 中的开火概率 detach，
-  fire_head 只由 Lf(BCE) 更新（等价 MAPPO 的 PPO_WITH_BERN=0 口径）；上面一段为旧口径。
+  fire_head 只由 Lf(BCE) 更新（等价 MAPPO 的 RL_with_bern=0 口径）；上面一段为旧口径。
 
 数据约定（与 CombatHanSAC_parall_homo.worker_process_han 对齐）：
 单步 transition = {

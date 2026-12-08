@@ -37,7 +37,7 @@ def softplus(x):
     return np.log(1+np.exp(x))
 
 class ChooseStrategyEnv(BaseChooseStrategyEnv):
-    def combat_terminate_and_reward(self, id, action_cycle_multiplier=1):
+    def combat_terminate_and_reward(self, id, action_cycle_multiplier=1, RL_with_bern=1):
         self.update_entity_alives() # 更新所有飞机和导弹存活情况
         # 奖励权重预置
         DENSE_REWARD_WEIGHT = 0.2   # 密集奖励参考值
@@ -415,11 +415,18 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 ego.msl_in_4km_t = self.t
                 ego.msl_in_4km_count = total_msl_4km
             
-            # 开火惩罚，通过弹药下降沿判断
+            # 开火奖励/惩罚，通过弹药下降沿判断
+            # RL_with_bern=1（默认）：开火惩罚 -5 × ammo 缩放，适合开火-机动同时用RL训练的场景
+            # RL_with_bern=0：开火奖励 +5 无缩放，适合不使用RL训练开火的场景
             if ego.ammo < ego.last_ammo_whole_cycle:
                 current_target_id = ego.launched_aim120s[-1].target_id
                 events_this_cycle.append(f'向{current_target_id}开火')
-                reward_dict["event"] += FOX3 * max(0.3, 1-(1-0.3)/(4-1)*ego.ammo)
+                # 如果RL训练开火，就惩罚开火
+                if RL_with_bern:
+                    reward_dict["event"] += FOX3 * max(0.3, 1-(1-0.3)/(4-1)*ego.ammo)
+                # 如果RL不训练开火，就不惩罚开火
+                else:
+                    reward_dict["event"] += 0
                 ego.last_ammo_whole_cycle = ego.ammo
 
                  # [新增] 开火记录：快照当前观测，登记最新发射的导弹，等待命中/脱靶回填

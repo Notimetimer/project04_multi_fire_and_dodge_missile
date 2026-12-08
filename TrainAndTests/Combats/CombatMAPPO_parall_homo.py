@@ -144,7 +144,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                 red_init_ammo = settings.get('red_init_ammo', init_cfg['red_init_ammo'])
                 blue_init_ammo = settings.get('blue_init_ammo', init_cfg['blue_init_ammo'])
                 
-                ppo_with_bern = settings.get('ppo_with_bern', 1)  # 0 时 RL 的 log_prob/熵不含 fire 分支
+                RL_with_bern = settings.get('RL_with_bern', 1)  # 0 时 RL 的 log_prob/熵不含 fire 分支
 
                 # 每回合重新握手：上一局 clear_render 已关闭旧文件，这里新建文件并带 _ep 后缀保证不重名
                 if use_tacview:
@@ -161,7 +161,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                 if student_actor is None:
                     student_actor = ActorWrapper(
                         fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape,
-                        device=device_worker, ppo_with_bern=ppo_with_bern,
+                        device=device_worker, RL_with_bern=RL_with_bern,
                         enm_chosen_override=enm_chosen_override,
                     )
                 student_actor.load_state_dict(student_actor_weights)
@@ -173,7 +173,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                     if id not in actor_dict:
                         actor_dict[id] = ActorWrapper(
                             fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape,
-                            device=device_worker, ppo_with_bern=ppo_with_bern,
+                            device=device_worker, RL_with_bern=RL_with_bern,
                             enm_chosen_override=enm_chosen_override,
                         )
                     actor_dict[id].load_state_dict(sd)
@@ -312,7 +312,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                     Curr_States = {}
                     for id in env.UAV_ids:
                         done, reward_dict = env.combat_terminate_and_reward(
-                            id=id, action_cycle_multiplier=action_cycle_multiplier)
+                            id=id, action_cycle_multiplier=action_cycle_multiplier, RL_with_bern=RL_with_bern)
                         if id in Rewards:
                             Rewards[id] = sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
                                 special_reward_included * reward_dict["shaping_special"]
@@ -379,7 +379,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
 
                 # 汇总所有飞机的开火样本
                 fire_hit_records = []
-                for uav in env.UAVs:
+                for uav in env.UAVs:  # env.RUAVs
                     fire_hit_records += uav.fire_hit_records
 
                 # 学生侧每 id 开火/命中统计（只统计已结算：hit_record 1=命中, 0=脱靶；None=未结算的一并丢弃）
@@ -472,7 +472,7 @@ def run_MLP_simulation(
     use_supervised_fire = 0, # [新增] 开火命中监督更新开关：仅用 fire_obs->hit_record 监督 fc_bern 头
     supervised_fire_buffer_size = 1000, # [新增] 开火记录滚动缓冲容量（FIFO，像off-policy一样滚动更新）
     supervised_fire_batch_size = 128, # [新增] 每次监督更新从缓冲中采样的批大小
-    ppo_with_bern = 1, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
+    RL_with_bern = 1, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
     
     init_foramtion_shape = 'wall',
     enm_chosen_override=None,  # enm_chosen 支路开关覆盖：None 跟随 mask_config.json，0/1 直接生效（含 worker 与周期测试）
@@ -521,7 +521,7 @@ def run_MLP_simulation(
     # 4. 全队共享一套 actor/critic/MAPPOHybrid（完全同构）
     actor = ActorWrapper(
         fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape, device=device,
-        ppo_with_bern=ppo_with_bern, enm_chosen_override=enm_chosen_override)
+        RL_with_bern=RL_with_bern, enm_chosen_override=enm_chosen_override)
     critic = critic_wrapper(
         fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape, device=device)
     agent = MAPPOHybrid(
@@ -879,7 +879,7 @@ def run_MLP_simulation(
                     'red_shuffle_seed': int(np.random.randint(0, 2**31 - 1)),
                     'blue_shuffle_seed': int(np.random.randint(0, 2**31 - 1)),
                     
-                    'ppo_with_bern': ppo_with_bern,
+                    'RL_with_bern': RL_with_bern,
                     'init_foramtion_shape': init_foramtion_shape,
                 }
 

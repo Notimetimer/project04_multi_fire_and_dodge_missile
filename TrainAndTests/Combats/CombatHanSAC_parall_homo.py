@@ -97,7 +97,7 @@ def create_initial_state_worker(randomized=0):
 
 
 def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0.07, pomdp=1, vertices=None,
-                       special_reward_included=1):
+                       special_reward_included=1, RL_with_bern=0):
     """SB3 式采样 worker：只执行环境步进，红方学生由 master 集中推理。
 
     协议（对齐 stable-baselines3 SubprocVecEnv 的同步采样）：
@@ -282,7 +282,7 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
                     ep_return = 0.0
                     for id in env.UAV_ids:
                         done, reward_dict = env.combat_terminate_and_reward(
-                            id=id, action_cycle_multiplier=action_cycle_multiplier)
+                            id=id, action_cycle_multiplier=action_cycle_multiplier, RL_with_bern=0)
                         if id in ep['return_by_id']:
                             last_reward[id] += sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
                                 special_reward_included * reward_dict["shaping_special"]
@@ -317,13 +317,10 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
                 }
                 if episode_done:
                     outcome = env.r_outcome if env.r_outcome is not None else 0
-                    # D_f 收全部飞机（红方 + 蓝方规则/历史 NN）的开火记录，与 PPO 口径一致
-                    # [A方案] 自 2026-11-18 起只收红方：蓝方开火记录不进 D_f（上面口径已弃用）。
+                    # [A方案·2026-11-18] 只收红方开火记录（蓝方不进 D_f）
                     fire_hit_records = []
-                    for id in env.UAV_ids:
-                        if env.find_uav_with_id(id).side != 'r':
-                            continue
-                        fire_hit_records += env.find_uav_with_id(id).fire_hit_records
+                    for uav in env.RUAVs: # env.UAVs
+                        fire_hit_records += uav.fire_hit_records
                     # [behavior·2026-11-20] 已结算开火/命中（按 id），只统计红方
                     fire_cnt_by_id = {id: 0 for id in ep['red_ids']}
                     hit_cnt_by_id = {id: 0 for id in ep['red_ids']}
@@ -469,7 +466,7 @@ def test_worker_han(model_state_dict, rules_num, env_args, device_name='cpu', nu
             env.step(flight_cmds.values())
             for id in env.UAV_ids:
                 done, _ = env.combat_terminate_and_reward(
-                    id=id, action_cycle_multiplier=action_cycle_multiplier)
+                    id=id, action_cycle_multiplier=action_cycle_multiplier, RL_with_bern=0)
             # 可视化：唯一写 acmi 的入口就是 render（tacview_show=0 时内部直接返回）
             env.render(t_bias=t_bias)
             if done:

@@ -167,7 +167,7 @@ class HanWrapper(nn.Module):
     3) 开火 BCE 监督只更新独立 fire_head（backbone 侧 detach），与 PPO 的
        supervised_fire_update 同口径；论文式(28) 未指定冻结范围。
     4) [A方案·2026-11-18] 开火头不再由 RL 更新：actor 步把 pi_joint 中的开火概率
-       detach，fire_head 仅由 BCE 更新（等价 MAPPO 的 PPO_WITH_BERN=0）；上面第 2 条
+       detach，fire_head 仅由 BCE 更新（等价 MAPPO 的 RL_with_bern=0）；上面第 2 条
        描述的是旧口径，保留作历史对照。
     其余结构（式 9-18）与论文一致。
     """

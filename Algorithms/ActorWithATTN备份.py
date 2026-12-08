@@ -373,13 +373,13 @@ class pilot(nn.Module):
 # 对外接口只有 (agent_inputs, mask_inputs, rule_inputs) → 完整动作与概率。
 class ActorWrapper(nn.Module):
     def __init__(self, fixed_dim, enm_shape, ally_shape,
-                 embed_dim=64, hidden_dims=(256, 256), device='cpu', ppo_with_bern=1,
+                 embed_dim=64, hidden_dims=(256, 256), device='cpu', RL_with_bern=1,
                  enm_chosen_override=None):
         super().__init__()
         self.fixed_dim = fixed_dim
         # fire_included_in_rl=0 时 RL 的动作 log_prob 与策略熵都不含 fire 分支，
         # PPO 损失对 pilot.fire_head 无依赖（梯度自然切断），开火头只由有监督链路（evaluate_fire）更新
-        self.fire_included_in_rl = bool(ppo_with_bern)
+        self.fire_included_in_rl = bool(RL_with_bern)
         self.enm_shape = enm_shape
         self.ally_shape = ally_shape
         self.enm_num = enm_shape[0]
