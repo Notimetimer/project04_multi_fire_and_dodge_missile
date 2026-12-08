@@ -2,6 +2,9 @@ flowchart LR
     agent_inputs --> ego_info --> self_attention
     agent_inputs --> ally_info --> self_attention
     agent_inputs --> enm_info --> self_attention
+    alive_masks --> self_attention
+    alive_masks --> cross_attention
+    alive_masks --> pointer_network
     self_attention --> ego_part
     self_attention --> cross_attention --> ally_part
     self_attention --> pointer_network --> enm_part

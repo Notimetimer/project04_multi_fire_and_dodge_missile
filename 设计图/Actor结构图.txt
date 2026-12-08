@@ -1,16 +1,16 @@
 
 flowchart LR
     agent_inputs --> selector
-    mask_inputs --> selector
+    alive_masks --> selector
     rule_inputs --> selector
     selector --> selected_info
     selector --> enm_idx
     selector --> log_prob_enm
-    selector --> mini_rule_input
+    selector --> condition_inputs
     selected_info --> pilot
-    mini_rule_input --> pilot
+    condition_inputs --> pilot
     pilot --> pilot_output
-    pilot_output-->fire
-    pilot_output-->hor_idx
-    pilot_output-->vert_idx
-    pilot_output-->log_prob_act
+    pilot_output--> fire
+    pilot_output--> hor_idx
+    pilot_output--> vert_idx
+    pilot_output--> log_prob_act
