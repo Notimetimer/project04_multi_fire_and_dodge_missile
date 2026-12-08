@@ -234,14 +234,16 @@ class HanWrapper(nn.Module):
 
         def _mask(key, n):
             m = None if mask_inputs is None else mask_inputs.get(key)
-            if m is None:
+            if m is None or np.asarray(m).size == 0:
                 return torch.ones(B, n, dtype=torch.bool, device=device)
-            m = torch.as_tensor(np.asarray(m), dtype=torch.bool, device=device).reshape(B, n) \
-                if np.asarray(m).ndim >= 1 else torch.ones(B, n, dtype=torch.bool, device=device)
-            return m
+            m = torch.as_tensor(np.asarray(m), dtype=torch.bool, device=device)
+            if m.ndim == 1:
+                m = m.unsqueeze(0).expand(B, -1)
+            return m.reshape(B, -1)   # 宽度随实际实体数变化（任意规模共用同一套参数）
 
-        enm_mask = _mask('enm', self.enm_num)
-        ally_mask = _mask('ally', self.ally_num)
+        # 实体数取本批输入张量的实际宽度，而不是构造时 env_obs_dims.json 的快照值
+        enm_mask = _mask('enm', enm.shape[1])
+        ally_mask = _mask('ally', ally.shape[1])
         return fixed, enm, ally, enm_mask, ally_mask
 
     # ------------------------------------------------------------------ 参数分组（actor/critic 独立优化）
@@ -266,18 +268,19 @@ class HanWrapper(nn.Module):
         """返回 (B,N) bool：True=允许开火。规则一条不少：
         可观测、40°锥、已锁定、仰角<15°、距离<100km、30s 冷却、弹药>0、敌机存活。"""
         if not rule_inputs:
-            return torch.ones(B, self.enm_num, dtype=torch.bool, device=device) & enm_mask
+            return torch.ones(B, enm_mask.shape[1], dtype=torch.bool, device=device) & enm_mask
 
+        ne = enm_mask.shape[1]   # 当前批的敌机数（任意规模自适应）
         def _arr(x, default):
             return np.asarray(x if x is not None else default)
 
         enm_infos = rule_inputs.get('enm_infos', {}) or {}
         weapon = rule_inputs.get('weapon_infos', {}) or {}
-        eo = _arr(enm_infos.get('enm_observable'), np.zeros((B, self.enm_num))).reshape(B, self.enm_num)
-        cdp = _arr(enm_infos.get('cos_enm_delta_psi'), np.full((B, self.enm_num), -1.0)).reshape(B, self.enm_num)
-        el = _arr(enm_infos.get('enm_locked'), np.zeros((B, self.enm_num))).reshape(B, self.enm_num)
-        edt = _arr(enm_infos.get('enm_delta_theta'), np.full((B, self.enm_num), np.pi)).reshape(B, self.enm_num)
-        ed = _arr(enm_infos.get('enm_dist'), np.full((B, self.enm_num), 1e9)).reshape(B, self.enm_num)
+        eo = _arr(enm_infos.get('enm_observable'), np.zeros((B, ne))).reshape(B, ne)
+        cdp = _arr(enm_infos.get('cos_enm_delta_psi'), np.full((B, ne), -1.0)).reshape(B, ne)
+        el = _arr(enm_infos.get('enm_locked'), np.zeros((B, ne))).reshape(B, ne)
+        edt = _arr(enm_infos.get('enm_delta_theta'), np.full((B, ne), np.pi)).reshape(B, ne)
+        ed = _arr(enm_infos.get('enm_dist'), np.full((B, ne), 1e9)).reshape(B, ne)
         t_fly = _arr(weapon.get('missile_t_fly'), np.full(B, 1e9)).reshape(B)
         ammo = _arr(rule_inputs.get('ammo'), np.zeros(B)).reshape(B)
 
@@ -307,8 +310,9 @@ class HanWrapper(nn.Module):
         fire_logits_raw = self.fire_head(e_e).squeeze(-1)        # (B, Ne)
 
         # 机动掩码：TIM 恒有效；敌机 j 的 N_TDM 个 TDM 槽位随敌机存活/有效掩码
+        ne = enm_mask.shape[1]   # 当前批的敌机数（任意规模自适应）
         tdm_mask = enm_mask.unsqueeze(-1).expand(
-            B, self.enm_num, N_TDM).reshape(B, -1)                    # (B, Ne*N_TDM)
+            B, ne, N_TDM).reshape(B, -1)                             # (B, Ne*N_TDM)
         maneuver_mask = torch.cat(
             (torch.ones(B, N_TIM, dtype=torch.bool, device=device), tdm_mask), dim=-1)  # (B, A)
 
@@ -333,7 +337,7 @@ class HanWrapper(nn.Module):
         pi_tim_joint = torch.stack(
             [pi_tim * (1.0 - p_star).unsqueeze(-1),
              pi_tim * p_star.unsqueeze(-1)], dim=-1).reshape(B, N_TIM * 2)
-        pi_tdm = pi[:, N_TIM:].reshape(B, self.enm_num, N_TDM)           # (B, Ne, N_TDM)
+        pi_tdm = pi[:, N_TIM:].reshape(B, ne, N_TDM)                   # (B, Ne, N_TDM)
         pi_tdm_joint = torch.stack(
             [pi_tdm * (1.0 - p_fire).unsqueeze(-1),
              pi_tdm * p_fire.unsqueeze(-1)], dim=-1).reshape(B, -1)      # (B, Ne*N_TDM*2)
@@ -388,9 +392,10 @@ class HanWrapper(nn.Module):
                         self.opp_q2_head(e_e_c).reshape(B, -1)), dim=-1)   # (B, 2A)
 
         # 分组（联合索引空间 a·2+f）：G0=TIM（N_TIM*2 个联合槽位），G1..GN=各敌机 TDM
+        ne = enm_mask.shape[1]   # 当前批的敌机数（任意规模自适应）
         group_slices = [slice(0, N_TIM * 2)] + [
             slice(N_TIM * 2 + j * 2 * N_TDM, N_TIM * 2 + (j + 1) * 2 * N_TDM)
-            for j in range(self.enm_num)]
+            for j in range(ne)]
         pr_g = torch.stack([out['pi_joint'][:, sl].sum(-1) for sl in group_slices], dim=-1)  # (B,1+Ne)
         pr_g_safe = pr_g.clamp(min=eps)
         log_pr_g = torch.log(pr_g_safe)
@@ -406,8 +411,8 @@ class HanWrapper(nn.Module):
         log_cond_tim = log_pi_tim - log_pr_g[:, 0:1]
         H_I = -(pi_tim * log_cond_tim).sum(-1) / pr_g_safe[:, 0]
         # H^D_j：各敌机 TDM 组内条件熵（式 37）
-        pi_tdm = pi[:, N_TIM:].reshape(B, self.enm_num, N_TDM)
-        log_pi_tdm = log_pi[:, N_TIM:].reshape(B, self.enm_num, N_TDM)
+        pi_tdm = pi[:, N_TIM:].reshape(B, ne, N_TDM)
+        log_pi_tdm = log_pi[:, N_TIM:].reshape(B, ne, N_TDM)
         pr_tdm = pi_tdm.sum(-1, keepdim=True)
         log_cond_tdm = log_pi_tdm - torch.log(pr_tdm.clamp_min(eps))
         H_Dj = -(pi_tdm * log_cond_tdm).sum(-1) / pr_tdm.squeeze(-1).clamp_min(eps)  # (B,Ne)

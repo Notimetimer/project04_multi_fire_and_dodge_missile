@@ -586,9 +586,11 @@ def run_HanSAC_simulation(
                     red_init_ammo=red_init_ammo, blue_init_ammo=blue_init_ammo)
     red_student_ids = sorted([i for i in dummy_env.UAV_ids
                               if dummy_env.find_uav_with_id(i).side == 'r'])
-    del dummy_env
-
     fixed_dim, enm_shape, ally_shape = load_obs_dims()
+    # 训练规模从真实环境推断（与采样/评测同源），不依赖 env_obs_dims.json 的快照宽度
+    enm_shape = (len(dummy_env.BUAVs), enm_shape[1])
+    ally_shape = (max(len(dummy_env.RUAVs) - 1, 0), ally_shape[1])
+    del dummy_env
 
     # 策略-价值一体网络 + SAC 智能体（含目标网络与三个温度）
     ac = HanWrapper(fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape, device=device)
