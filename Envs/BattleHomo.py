@@ -428,6 +428,8 @@ class Battle(object):
             UAV.color = np.array([1, 0, 0]) if is_red else np.array([0, 0, 1])
             UAV.launched_aim120s = []
             UAV.dist2enm = 300e3
+            enm_num = self.Bnum if is_red else self.Rnum
+            UAV.cooling_t4each_enm = {idx:120 for idx in range(enm_num)}
             birth_state = red_birth_state if is_red else blue_birth_state
             
             if is_red:
@@ -705,6 +707,7 @@ class Battle(object):
             new_missile = uav.launch_120(target, self.t, aim120)
             uav.ammo -= 1
             uav.launched_aim120s.append(new_missile) # 无人机类自己也记录一份发射列表
+            uav.cooling_t4each_enm[self.id2index(source_id, target_id)] = 0
             new_missile.side = side
             new_missile.launcher_id = source_id
             new_missile.target_id = target_id
@@ -772,6 +775,11 @@ class Battle(object):
             UAV.got_a_kill = 0 # 发射的导弹命中目标
             UAV.can_let_go = 0 # 发射的导弹锁定目标
             UAV.chosen_by_opp = 0
+            # [备用参数] 逐目标累计“最近一次向其发射中距弹后的时间”(s)，不参与奖励/观测计算：
+            # 发射时置 0（见 launch_120），之后每个机动步 +dt_maneuver，封顶 120 保持“未开火=120”的语义
+            for enm_idx in UAV.cooling_t4each_enm:
+                UAV.cooling_t4each_enm[enm_idx] = min(
+                    UAV.cooling_t4each_enm[enm_idx] + self.dt_maneuver, 120)
 
         # 导弹发射不在这里执行，这里只处理运动解算，且发射在step之前
         # 运动按照dt_move更新，结果合并到dt_maneuver中

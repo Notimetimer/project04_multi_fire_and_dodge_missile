@@ -153,7 +153,8 @@ if __name__=='__main__':
             if not LocalTrans:
                 for _id in env.UAV_ids:
                     LocalTrans[_id] = {'obs': [], 'states': [], 'actions': [],
-                                       'next_states': [], 'rewards': [], 'dones': [], 'active_masks': []}
+                                       'next_states': [], 'rewards': [], 'dones': [], 'active_masks': [],
+                                       'CoolTime4EachEnm': []}
                 last_Actions = {id: None for id in env.UAV_ids}
                 Rewards = {id: None for id in env.UAV_ids}
 
@@ -166,6 +167,8 @@ if __name__=='__main__':
             Last_Obs = {id: None for id in env.UAV_ids}
             Last_States = {id: None for id in env.UAV_ids}
             Curr_States = {id: None for id in env.UAV_ids}
+            # 逐目标“导弹发射后累计时间”快照（与 Last_Obs 同一决策时刻对齐，仅落盘备用）
+            Last_CoolTime = {id: None for id in env.UAV_ids}
             # 每个决策时刻的导弹攻击计时记录（attacking_id2times / t_fly_list），回合末统一写盘
             attacking_records = {id: [] for id in env.UAV_ids}
             tfly_records = {id: [] for id in env.UAV_ids}
@@ -245,6 +248,7 @@ if __name__=='__main__':
                             LocalTrans[id] = append_experience(LocalTrans[id], Last_Obs[id], Last_States[id], 
                                                                last_Actions[id], Rewards[id], Curr_States[id], 
                                                                done=0, active_mask=not UAV.dead)
+                            LocalTrans[id]['CoolTime4EachEnm'].append(Last_CoolTime[id])
                         
                         # Agent 产生动作：红方走随机初始化的 actor，蓝方走规则
                         if UAV.side == 'r':
@@ -290,6 +294,10 @@ if __name__=='__main__':
                         # 决策瞬间的states和obs
                         Last_Obs[id] = copy.deepcopy(Obs[id])
                         Last_States[id] = copy.deepcopy(Curr_States[id])
+                        # [备用参数] 逐目标“发射后累计时间”，按敌机 idx 顺序定长转为向量（仅记录，不进观测/奖励）
+                        _cool = getattr(UAV, 'cooling_t4each_enm', None)
+                        Last_CoolTime[id] = None if not _cool else np.array(
+                            [_cool[k] for k in sorted(_cool)], dtype=np.float32)
                         last_Actions[id] = copy.deepcopy({
                                 "vert": vert,
                                 "hor":  hor ,
@@ -368,6 +376,8 @@ if __name__=='__main__':
                 LocalTrans[id] = append_experience(LocalTrans[id], Last_Obs[id], Last_States[id], 
                                                     last_Actions[id], Rewards[id], Curr_States[id], 
                                                     done=1, active_mask=not UAV.dead)
+                if Last_CoolTime[id] is not None:
+                    LocalTrans[id]['CoolTime4EachEnm'].append(Last_CoolTime[id])
             
             # 仿真残余清理
             env.clear_render(t_bias=t_bias)
@@ -430,6 +440,7 @@ if __name__=='__main__':
                 if not lt['obs']:
                     continue
                 tensor_lt = {k: stack_field(lt[k]) for k in lt}
+                # [备用参数] CoolTime4EachEnm 保持 stack_field 的自然形状：(时间, 敌机idx)
                 save_path = os.path.join(event_log_dir, f'agent{id}_local_trans.pkl')
                 with open(save_path, 'wb') as f:
                     pickle.dump(tensor_lt, f)
