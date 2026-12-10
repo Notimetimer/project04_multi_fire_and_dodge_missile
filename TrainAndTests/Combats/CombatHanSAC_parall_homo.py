@@ -319,7 +319,7 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
                     outcome = env.r_outcome if env.r_outcome is not None else 0
                     # [A方案·2026-11-18] 只收红方开火记录（蓝方不进 D_f）
                     fire_hit_records = []
-                    for uav in env.RUAVs: # env.UAVs
+                    for uav in env.UAVs: # in env.RUAVs: # env.UAVs:
                         fire_hit_records += uav.fire_hit_records
                     # [behavior·2026-11-20] 已结算开火/命中（按 id），只统计红方
                     fire_cnt_by_id = {id: 0 for id in ep['red_ids']}
