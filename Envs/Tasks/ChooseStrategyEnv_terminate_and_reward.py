@@ -174,7 +174,10 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 # 导弹攻击的目标死了没
                 target=self.find_uav_with_id(m.target_id)
                 if m.hit_supposed:
-                    rec['hit_record'] = 1
+                    if not m.hit_a_fool: # 不是打到一个傻子，这个数据才有可靠性
+                        rec['hit_record'] = 1
+                    else: # 打到一个傻子，宁可把这个记忆忘掉
+                        rec['hit_record'] = None
                 elif m.dead and not target.dead:
                     rec['hit_record'] = 0
                 # 如果目标比导弹先死，那就保持为None，丢弃这条数据

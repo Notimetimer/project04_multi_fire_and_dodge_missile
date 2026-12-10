@@ -130,6 +130,8 @@ class aim120:
         self.dead = False  # 导弹是否死亡
         self.miss = False
         self.hit = False  # 导弹是否命中目标
+        self.hit_supposed = False # 导弹是否命中指定的目标
+        self.hit_a_fool = False # 导弹是否命中一个傻目标
         self.launch_time = launch_time  # 导弹发射时间
         self.lock_time = None
         self.pos_ = pos0_.copy()
