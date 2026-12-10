@@ -712,6 +712,7 @@ class Battle(object):
             new_missile.launcher_id = source_id
             new_missile.target_id = target_id
             new_missile.init_target_id = target_id
+            new_missile.hit_supposed = False
             new_missile.get_in_4km = 0
             if side == 'r':
                 self.Rmissiles.append(new_missile)
@@ -741,6 +742,7 @@ class Battle(object):
             new_missile.launcher_id = source_id
             new_missile.target_id = target_id
             new_missile.init_target_id = target_id
+            new_missile.hit_supposed = False
             if side == 'r':
                 self.Rmissiles.append(new_missile)
                 self.r_missile_count += 1
@@ -969,10 +971,6 @@ class Battle(object):
                         missile.hit = True
                         if target.id == missile.init_target_id:
                             missile.hit_supposed = True
-                            # 如果命中目标的时候目标根本就没在躲
-                            if acos(np.dot(last_vmt_, last_vtt_)/
-                                    (norm(last_vmt_)*norm(last_vtt_) + 1e-5)*0.99) > np.radians(130):
-                                missile.hit_a_fool = True
                         missile.pos_ = point_m
                         missile.vel_ = last_vmt_
                         target.pos_ = point_t
