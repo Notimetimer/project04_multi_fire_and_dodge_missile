@@ -391,13 +391,13 @@ def main():
                     
                     try:
                         prob, allowed = run_single_step_firing_probability(
-                            actor=actor, 
+                            actor=actor,
                             env=env,
-                            red_height=red_height, 
-                            blue_height=blue_height, 
-                            distance=distance, 
-                            delta_psi=delta_psi, 
-                            AA_hor=AA_hor, 
+                            red_height=red_height,
+                            blue_height=blue_height,
+                            distance=distance,
+                            delta_psi=delta_psi,
+                            AA_hor=AA_hor,
                             device=device,
                             ammo=ammo,
                             init_states=init_states
@@ -414,9 +414,9 @@ def main():
             allowed_num = int((fire_allowed_grid > 0.5).sum())
             print(f"有效开火概率: mean={probabilities.mean():.4f}, max={probabilities.max():.4f}, "
                   f"min={probabilities.min():.4f}, 规则禁火点={total_points - allowed_num}/{total_points}")
-            
+
             base_name = f"fire_prob_prog{prog}_ammo{ammo}"
-            
+
             # 保存结果
             results = {
                 'distances_km': distances / 1000,
@@ -431,8 +431,8 @@ def main():
             # 绘制图形并保存 png + svg
             # 直接画单步有效开火概率（不再做 1-(1-p)^5 的连发累积变换），便于定位网络本身的开火倾向
             fig1, ax1 = plot_firing_probability_heatmap_polar(
-                delta_psis=delta_psis, 
-                distances=distances, 
+                delta_psis=delta_psis,
+                distances=distances,
                 probabilities=probabilities
             )
             if SAVE_FIG:
