@@ -20,6 +20,8 @@
   已 detach，梯度只落在 fire_head（与 PPO 的 supervised_fire_update 同口径）。
 - [A 方案·2026-11-18] 开火头已从 RL 策略梯度中移除：actor 步对 pi_joint 中的开火概率 detach，
   fire_head 只由 Lf(BCE) 更新（等价 MAPPO 的 RL_with_bern=0 口径）；上面一段为旧口径。
+- [去开火维·2026-12-09] 按论文式(23) 回归论文口径：双 Q 只覆盖 A_BFM，开火不再进入 soft value
+  与策略损失；TD 索引即机动 flat_idx。上面两段中"双 Q 覆盖机动×开火"的表述随之作废。
 
 数据约定（与 CombatHanSAC_parall_homo.worker_process_han 对齐）：
 单步 transition = {
@@ -265,10 +267,9 @@ class HANSACHybrid:
         next_obs = _stack_field([t['next_obs'] for t in trans])
         flat_idx = torch.as_tensor(np.array([t['action']['flat_idx'] for t in trans]),
                                    dtype=torch.long, device=device)
-        fire_bit = torch.as_tensor(np.array([int(t['action'].get('fire', 0)) for t in trans]),
-                                   dtype=torch.long, device=device)
-        # 联合动作索引：a·2 + f（a 为 TIM∪TDM 的扁平机动索引），与 pi_joint / Q 头顺序一致
-        joint_idx = flat_idx * 2 + fire_bit
+        # [去开火维·2026-12-09] 论文式(23) 的 Q 只覆盖 A_BFM：索引退化为机动 flat_idx，
+        # fire_bit 不再参与 TD（开火仍由下方 Lf/BCE 与本步奖励体现）
+        joint_idx = flat_idx
         reward = torch.as_tensor(np.array([t['reward'] for t in trans], dtype=np.float32),
                                  dtype=torch.float32, device=device)
         terminated = torch.as_tensor(np.array([t['terminated'] for t in trans], dtype=np.float32),
@@ -451,9 +452,16 @@ class HANSACHybrid:
         # [续训·2026-11-20] fire_optimizer 为后加字段，旧 checkpoint 无此项时跳过
         if state.get('fire_optimizer') is not None:
             self.fire_optimizer.load_state_dict(state['fire_optimizer'])
-        self.log_alpha_I.data = torch.tensor(state['log_alpha_I'], device=self.device)
-        self.log_alpha_D.data = torch.tensor(state['log_alpha_D'], device=self.device)
-        self.log_alpha_J.data = torch.tensor(state['log_alpha_J'], device=self.device)
+        # [续训·2026-12-08] log_alpha 构造时是 float64（np.log → np.float64），但 state_dict 存盘时
+        # 转成了 Python float；torch.tensor(float) 默认 float32，会让参数变 float32 而 alpha_optimizer
+        # 的 exp_avg 仍是 float64，导致 alpha_optimizer.step() 在 lerp_ 处报 dtype 不匹配。
+        # 这里强制对齐到参数自身的 dtype（float64）。
+        self.log_alpha_I.data = torch.tensor(state['log_alpha_I'],
+                                             dtype=self.log_alpha_I.dtype, device=self.device)
+        self.log_alpha_D.data = torch.tensor(state['log_alpha_D'],
+                                             dtype=self.log_alpha_D.dtype, device=self.device)
+        self.log_alpha_J.data = torch.tensor(state['log_alpha_J'],
+                                             dtype=self.log_alpha_J.dtype, device=self.device)
         self.update_count = state.get('update_count', 0)
 
     # [续训·2026-11-20] 回放池持久化：避免续训后空池让末端门控长期关闭、却仍产出 checkpoint

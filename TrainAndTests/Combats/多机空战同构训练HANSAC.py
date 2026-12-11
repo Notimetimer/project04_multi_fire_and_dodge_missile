@@ -22,7 +22,7 @@ blue_init_num = _init_cfg['blue_init_num']
 dt_decide = 2
 dt_maneuver = 2 # 0.2
 action_cycle_multiplier = int(round(dt_decide / dt_maneuver))  # 2s 决策一次
-MAX_DEC_STEPS = 1e6  # 按决策步定训练开支
+MAX_DEC_STEPS = int(1e6)  # 按决策步定训练开支（直接取整，间隔推导时可直接除）
 NUM_OF_TEST_POINTS = 50 # 300 # 测试点数
 NUM_SAVE_POINTS = 150   # 高密度快照数（仅供后续加载做精细测试，不参与在线测试/自博弈）
                         # 1M 决策点 / 200 = 每 5000 dp 存一次；即使只跑到 75 万步也能凑够 150 个
@@ -89,6 +89,7 @@ if __name__ == '__main__':
         randomized_birth=1,
         update_interval_of_batch=1,
         test_interval_dp=int(MAX_DEC_STEPS / NUM_OF_TEST_POINTS),  # 采集50个测试点
+        log_interval_dp=500,                                      # 训练曲线日志间隔（决策点）：1M 步约 2000 个点
         save_interval_dp=int(MAX_DEC_STEPS / NUM_SAVE_POINTS),     # 高密度快照：200 个，供后续精细测试
         num_runs=3,  # 测试回合重复次数
         red_init_num=red_init_num,    # 与 env_obs_dims.json 的 ally 槽位对齐

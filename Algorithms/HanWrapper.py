@@ -76,9 +76,9 @@ N_JPO_TDM = N_TDM
 class NetworkOutput:
     """与预留抽象接口对齐的输出束：统一动作顺序下的策略 logits / 双 Q / 有效动作掩码。"""
     policy_logits: Any   # (B, A) 扁平机动 logits（已掩码）
-    q1: Any              # (B, 2A) 第 1 套 Q（机动 × 开火）
-    q2: Any              # (B, 2A) 第 2 套 Q
-    valid_actions: Any   # (B, 2A) bool 联合动作掩码
+    q1: Any              # (B, A) 第 1 套 Q（仅 A_BFM；去开火维后不再是 2A）
+    q2: Any              # (B, A) 第 2 套 Q（仅 A_BFM）
+    valid_actions: Any   # (B, A) bool 机动掩码
 
 
 # 异构自注意力层：fixed/enm/ally 三类实体各自持有独立的 Q/K/V 投影（每层 9 个矩阵，式 11-13），
@@ -169,6 +169,8 @@ class HanWrapper(nn.Module):
     4) [A方案·2026-11-18] 开火头不再由 RL 更新：actor 步把 pi_joint 中的开火概率
        detach，fire_head 仅由 BCE 更新（等价 MAPPO 的 RL_with_bern=0）；上面第 2 条
        描述的是旧口径，保留作历史对照。
+    5) [去开火维·2026-12-09] 第 2 条的 2A 联合 Q 已撤销：双 Q 只覆盖 A_BFM（论文式 23），
+       与论文的行为一致；因此与原实现的偏差只剩"开火由 BCE + 硬门控决定"这一项。
     其余结构（式 9-18）与论文一致。
     """
     def __init__(self, fixed_dim, enm_shape, ally_shape,
@@ -195,15 +197,19 @@ class HanWrapper(nn.Module):
         self.opp_pi_head = _mlp(embed_dim, head_hidden, N_TDM)
         # 开火头独立一层（与 PPO 的 fire_head 同口径）：监督梯度不回流骨干，RL 梯度经联合 Q 更新
         # [A方案] 上面的"RL 梯度经联合 Q 更新"已停用：fire_head 只由 evaluate_fire 的 BCE 更新。
-        self.fire_head = nn.Linear(embed_dim, 1)
+        # [对齐 HANATTN] 开火头读 opp_pi_head 前四层（32→128→128）的共享主干输出，
+        # 与 ActorWithHANATTN.HANPilot 的 opp_backbone + fire_head 结构一致；不新增独立骨干。
+        self.fire_head = nn.Linear(head_hidden, 1)
 
         # 双 Q 覆盖"机动 × 开火"联合动作，输出顺序与 pi_joint 一致（a·2 + fire）：
         # TIM 头读 ego token，TDM 头逐敌机读其 token。
-        self.tim_q1_head = _mlp(embed_dim, head_hidden, 2 * N_TIM)
-        self.tim_q2_head = _mlp(embed_dim, head_hidden, 2 * N_TIM)
-        self.opp_q1_head = _mlp(embed_dim, head_hidden, 2 * N_TDM)
-        self.opp_q2_head = _mlp(embed_dim, head_hidden, 2 * N_TDM)
-        self.n_joint = 2 * self.n_maneuver  # 联合动作数 |A_man × {0,1}|
+        # [去开火维·2026-12-09] 按论文式(23)：QJ = [QI, QD,1..QD,N]，宽度恢复为 |A_BFM|，
+        # 上面"机动×开火"的 2A 口径作废；开火由 BCE（式 28）单独决定，不进 Q。
+        self.tim_q1_head = _mlp(embed_dim, head_hidden, N_TIM)
+        self.tim_q2_head = _mlp(embed_dim, head_hidden, N_TIM)
+        self.opp_q1_head = _mlp(embed_dim, head_hidden, N_TDM)
+        self.opp_q2_head = _mlp(embed_dim, head_hidden, N_TDM)
+        self.n_joint = self.n_maneuver  # 联合动作数（式 23：仅 A_BFM，不含开火位）
 
         # (vert,hor) 正向动作表（非参数、不入 state_dict）
         self.register_buffer('tim_table', torch.as_tensor(np.asarray(TIM_ACTIONS), dtype=torch.long),
@@ -305,9 +311,10 @@ class HanWrapper(nn.Module):
         device = self.device
         # 式(17)：ego 嵌入 → TIM logits
         tim_logits = self.tim_pi_head(e_f)                       # (B, N_TIM)
-        # 式(18)：敌机嵌入 → TDM logits；开火 logit 由独立 fire_head 产生
-        tdm_logits = self.opp_pi_head(e_e)                       # (B, Ne, N_TDM)
-        fire_logits_raw = self.fire_head(e_e).squeeze(-1)        # (B, Ne)
+        # 式(18)：敌机嵌入 → 共享主干 → TDM logits；开火 logit 由独立 fire_head 读同一主干
+        opp_feat = self.opp_pi_head[:4](e_e)                     # (B, Ne, head_hidden)
+        tdm_logits = self.opp_pi_head[4](opp_feat)               # (B, Ne, N_TDM)
+        fire_logits_raw = self.fire_head(opp_feat).squeeze(-1)   # (B, Ne)
 
         # 机动掩码：TIM 恒有效；敌机 j 的 N_TDM 个 TDM 槽位随敌机存活/有效掩码
         ne = enm_mask.shape[1]   # 当前批的敌机数（任意规模自适应）
@@ -319,7 +326,7 @@ class HanWrapper(nn.Module):
         logits_flat = torch.cat((tim_logits, tdm_logits.reshape(B, -1)), dim=-1)  # (B, A)
         logits_flat_masked = logits_flat.masked_fill(~maneuver_mask, -_MASK_VAL)
         log_pi = logits_flat_masked - torch.logsumexp(logits_flat_masked, dim=-1, keepdim=True)
-        pi = torch.softmax(logits_flat_masked, dim=-1)
+        pi_man = torch.softmax(logits_flat_masked, dim=-1)   # 局部名避开 math.pi 的潜在遮蔽
 
         # 开火：手工门控作为硬 mask 叠加到 logit 上（sigmoid 后≈0）
         fire_gate = self._fire_gate(rule_inputs, enm_mask, B, device)
@@ -332,21 +339,14 @@ class HanWrapper(nn.Module):
         j_star = p_fire.argmax(dim=-1)                                   # (B,)
         p_star = p_fire.gather(1, j_star.unsqueeze(1)).squeeze(1)        # (B,)
 
-        # 联合分布 π(a, f) = π_man(a) · π_fire(target(a), f)，索引 a·2 + f
-        pi_tim = pi[:, :N_TIM]                                           # (B, N_TIM)
-        pi_tim_joint = torch.stack(
-            [pi_tim * (1.0 - p_star).unsqueeze(-1),
-             pi_tim * p_star.unsqueeze(-1)], dim=-1).reshape(B, N_TIM * 2)
-        pi_tdm = pi[:, N_TIM:].reshape(B, ne, N_TDM)                   # (B, Ne, N_TDM)
-        pi_tdm_joint = torch.stack(
-            [pi_tdm * (1.0 - p_fire).unsqueeze(-1),
-             pi_tdm * p_fire.unsqueeze(-1)], dim=-1).reshape(B, -1)      # (B, Ne*N_TDM*2)
-        pi_joint = torch.cat((pi_tim_joint, pi_tdm_joint), dim=-1)        # (B, 2A)
+        # [去开火维·2026-12-09] 联合分布 π(a,f) 与 a·2+f 索引一并撤销：按论文式(29)，
+        # 策略/价值只在 A_BFM 上求和，开火由式(28) 的 BCE 独立给出，不参与 Q 加权。
+        pi_joint = pi_man                                                 # (B, A)
 
         out = {
             'logits_flat_masked': logits_flat_masked,  # (B, A)
-            'log_pi': log_pi, 'pi': pi,                # (B, A)
-            'pi_joint': pi_joint,                      # (B, 2A) 联合分布（Q/熵用）
+            'log_pi': log_pi, 'pi_man': pi_man,            # (B, A)
+            'pi_joint': pi_joint,                      # (B, A) 机动分布（Q/熵用，开火不进 Q）
             'maneuver_mask': maneuver_mask,            # (B, A)
             'fire_logits': fire_logits,                # (B, Ne) 已掩码
             'fire_logits_raw': fire_logits_raw,        # (B, Ne) 未掩码（供 BCE）
@@ -374,44 +374,47 @@ class HanWrapper(nn.Module):
 
         扁平机动顺序：[TIM(11)] + [敌机0 的 TDM(6), 敌机1 的 TDM(6), ...]；
         联合（机动×开火）索引 = 机动 idx · 2 + fire，双 Q 宽度为 2A。
+        [去开火维·2026-12-09] 上一行的 a·2+fire 与 2A 已作废：按论文式(23)，双 Q 宽度 = A，
+        索引即机动 idx，开火不进 Q。
         分组：G0=TIM，G1..GN=各敌机 TDM；组质量、组内条件 log_prob、分组熵（式 29-30）。
         """
         fixed, enm, ally, enm_mask, ally_mask = self._pack(agent_inputs, mask_inputs)
         B = fixed.shape[0]
         e_f, e_e = self.actor_backbone(fixed, enm, ally, enm_mask, ally_mask)
         out = self._policy_heads(e_f, e_e, enm_mask, rule_inputs, B, detach_fire=detach_fire)
-        pi, log_pi = out['pi'], out['log_pi']
+        pi_man, log_pi = out['pi_man'], out['log_pi']
         enm_mask = out['enm_mask']
         eps = 1e-8
 
         # critic 走独立骨干（参数不共享）：Q 只依赖 critic 自己的表征
         e_f_c, e_e_c = self.critic_backbone(fixed, enm, ally, enm_mask, ally_mask)
-        q1 = torch.cat((self.tim_q1_head(e_f_c).reshape(B, N_TIM * 2),
-                        self.opp_q1_head(e_e_c).reshape(B, -1)), dim=-1)   # (B, 2A)
-        q2 = torch.cat((self.tim_q2_head(e_f_c).reshape(B, N_TIM * 2),
-                        self.opp_q2_head(e_e_c).reshape(B, -1)), dim=-1)   # (B, 2A)
+        q1 = torch.cat((self.tim_q1_head(e_f_c).reshape(B, N_TIM),
+                        self.opp_q1_head(e_e_c).reshape(B, -1)), dim=-1)   # (B, A)
+        q2 = torch.cat((self.tim_q2_head(e_f_c).reshape(B, N_TIM),
+                        self.opp_q2_head(e_e_c).reshape(B, -1)), dim=-1)   # (B, A)
 
         # 分组（联合索引空间 a·2+f）：G0=TIM（N_TIM*2 个联合槽位），G1..GN=各敌机 TDM
+        # [去开火维·2026-12-09] 分组回到机动空间：G0=TIM(N_TIM)，G1..GN 各 N_TDM
         ne = enm_mask.shape[1]   # 当前批的敌机数（任意规模自适应）
-        group_slices = [slice(0, N_TIM * 2)] + [
-            slice(N_TIM * 2 + j * 2 * N_TDM, N_TIM * 2 + (j + 1) * 2 * N_TDM)
+        group_slices = [slice(0, N_TIM)] + [
+            slice(N_TIM + j * N_TDM, N_TIM + (j + 1) * N_TDM)
             for j in range(ne)]
         pr_g = torch.stack([out['pi_joint'][:, sl].sum(-1) for sl in group_slices], dim=-1)  # (B,1+Ne)
         pr_g_safe = pr_g.clamp(min=eps)
         log_pr_g = torch.log(pr_g_safe)
         log_cond = torch.cat(
             [torch.log(out['pi_joint'][:, sl].clamp_min(eps)) - log_pr_g[:, g:g + 1]
-             for g, sl in enumerate(group_slices)], dim=-1)                        # (B,2A)
+             for g, sl in enumerate(group_slices)], dim=-1)                        # (B,A)
 
         # H^J 为全部 A 个机动槽位的熵（含 TIM/TDM，不含开火位）
-        H_J = -(pi * log_pi).sum(-1)                                              # (B,)
+        H_J = -(pi_man * log_pi).sum(-1)                                              # (B,)
         # H^I：TIM 组内条件熵（式 36）
-        pi_tim = pi[:, :N_TIM]
+        pi_tim = pi_man[:, :N_TIM]
         log_pi_tim = log_pi[:, :N_TIM]
         log_cond_tim = log_pi_tim - log_pr_g[:, 0:1]
         H_I = -(pi_tim * log_cond_tim).sum(-1) / pr_g_safe[:, 0]
         # H^D_j：各敌机 TDM 组内条件熵（式 37）
-        pi_tdm = pi[:, N_TIM:].reshape(B, ne, N_TDM)
+        pi_tdm = pi_man[:, N_TIM:].reshape(B, ne, N_TDM)
         log_pi_tdm = log_pi[:, N_TIM:].reshape(B, ne, N_TDM)
         pr_tdm = pi_tdm.sum(-1, keepdim=True)
         log_cond_tdm = log_pi_tdm - torch.log(pr_tdm.clamp_min(eps))
@@ -421,8 +424,8 @@ class HanWrapper(nn.Module):
         H_D = (H_Dj * enm_mask_f).sum(-1) / enm_mask_f.sum(-1).clamp(min=1.0)
 
         out.update({
-            'q1': q1, 'q2': q2,                        # (B, 2A)
-            'log_cond': log_cond,                      # (B, 2A) 组内条件 log prob
+            'q1': q1, 'q2': q2,                        # (B, A)
+            'log_cond': log_cond,                      # (B, A) 组内条件 log prob（开火维已移除）
             'pr_g': pr_g,                              # (B, 1+Ne)
             'H_J': H_J, 'H_I': H_I, 'H_D': H_D, 'H_Dj': H_Dj,
         })
@@ -433,7 +436,8 @@ class HanWrapper(nn.Module):
         agent_inputs, mask_inputs, rule_inputs = context
         out = self.forward_sac(agent_inputs, mask_inputs, rule_inputs)
         # 抽象接口的 valid_actions 与双 Q 同宽（联合动作：每个机动槽位 × 2 个开火位）
-        joint_mask = out['maneuver_mask'].repeat_interleave(2, dim=-1)
+        # [去开火维·2026-12-09] 双 Q 宽度恢复为 A，掩码不再按开火位 interleave
+        joint_mask = out['maneuver_mask']
         return NetworkOutput(out['logits_flat_masked'], out['q1'], out['q2'], joint_mask)
 
     # ------------------------------------------------------------------ 动作解码
@@ -510,7 +514,11 @@ class HanWrapper(nn.Module):
         """
         fixed, enm, ally, enm_mask, ally_mask = self._pack(agent_inputs, mask_inputs)
         e_f, e_e = self.actor_backbone(fixed, enm, ally, enm_mask, ally_mask)
-        fire_logits = self.fire_head(e_e.detach()).squeeze(-1)  # (B, Ne) raw，梯度止于 fire_head
+        # 共享主干按冻结口径处理（no_grad）：BCE 只更新 fire_head，与 HANATTN 的
+        # supervised_fire_update（冻结其余参数、只放行 fire_head）数值等价。
+        with torch.no_grad():
+            opp_feat = self.opp_pi_head[:4](e_e.detach())
+        fire_logits = self.fire_head(opp_feat).squeeze(-1)      # (B, Ne) raw，梯度止于 fire_head
 
         B = fixed.shape[0]
         idx = torch.as_tensor(np.asarray(fire_target_idx), dtype=torch.long, device=self.device).reshape(B)
