@@ -24,13 +24,16 @@ An Attention-Based Multiagent Actor–Critic Approach, IEEE TAES 2025）：
   温度只缩放机动 logits，开火 Bernoulli 的 logit 不做温度缩放，采样端与 evaluate_actions 一致。
 
 已声明偏差（declared_deviations，合并/写结论前须同步进 run_config.json）：
-1. 论文观测元素统一 10 维零填充 + 共享 W_o；本仓库 fixed(28)/enm(20)/ally(9) 维度异构，
-   改为类型专属线性嵌入到统一 embed_dim（与 HanWrapper 相同的输入适配），注意力机制本身与式(23)-(25)一致。
+1. 论文式(20)-(21)：各实体观测重排到同一套语义槽位、不适用槽位补 0，全序列共用唯一嵌入矩阵 W_o。
+   本实现同样零填充后共用唯一嵌入层：统一 52 维槽位 = 自机块 fixed(28) + 5 个跨队友/敌机共享的
+   相对几何槽位（dist/cosΔψ/sinΔψ/Δθ/v）+ 敌机独有 15 + 队友独有 4。与论文的差异只在槽位宽度
+   （论文 10 维同构 schema 下队友/敌机共享 7 列，本仓库观测异构故可共享的物理量只有 5 个），
+   注意力机制与式(23)-(25)一致。
 2. 论文 OFE 输出 16 维；本实现与启动器 run_config 一致，实际使用 embed_dim=64（构造默认值）。
 3. 论文 actor 输入仅 e_1^ofe（机动为目标无关连续量，开火由 MHP 模型门控）；本实现为适配
    TIM/TDM 离散混合动作空间，TIM 头读 self token，TDM/开火头逐敌机读其实体 token（同 HanWrapper）。
 4. 论文对来袭告警单独做 Embedding 后加到 self token；本实现未实现独立的告警嵌入，
-   fixed 观测中的单条 RWR 记录随 fixed 一起经 fixed_embed 线性投影进入 self token。
+   fixed 观测中的单条 RWR 记录随自机块经共享嵌入层进入 self token。
    未使用 RWR 规避掩码（与 HanWrapper 一致）。
 5. 无 MHP 命中预测模型与阈值开火（论文 §III-A、算法1）：开火为本仓库统一的学习型
    Bernoulli 头 + 规则硬门控，与主方法/HanWrapper 完全相同。
@@ -73,6 +76,67 @@ for _i, (_v, _h) in enumerate(TIM_ACTIONS):
 _TDM_LUT = np.full((_VERT_DIM, _HOR_DIM_FULL), -1, dtype=np.int64)
 for _i, (_v, _h) in enumerate(TDM_ACTIONS):
     _TDM_LUT[_v, _h] = _i
+
+
+# ============ 观测统一槽位表（式 20-21：不适用槽位补 0 + 全序列共用唯一 W_o） ============
+# 论文把每架飞机的观测重排成同一套语义槽位（相对距离/方位/俯仰/速度/高度…），该实体不具备
+# 的量补 0，随后整个序列共用同一个嵌入矩阵：同一物理量在不同实体类型上使用同一列权重，
+# 注意力才能跨机数泛化。本仓库观测为异构（fixed 28 / enm 20 / ally 9），按语义对齐出统一槽位
+# （宽度 = 自机块 28 + 共享相对几何 5 + 敌机独有 15 + 队友独有 4 = 52）：
+#   [0, F)        自机块：fixed 全部字段（仅 self token 填）
+#   [F, F+5)      相对几何：cosΔψ / sinΔψ / Δθ / dist / v（队友与敌机填同一列，权重真共享）
+#   [F+5, F+20)   敌机独有：可见/锁定/被锁/ATA/cosAA/sinAA/occupied/威胁弹×2
+#   [F+20, F+24)  队友独有：radar_on / cos相对航向 / sin相对航向 / θ_ally
+# 字段顺序必须与 Envs/BattleHomo.py 的 ENM_KEYS / ALLY_KEYS 一致（维度不符时构造期直接报错，
+# 避免观测布局变化后静默错位）。
+_ALLY_KEYS = ['radar_on', 'cos_ally_delta_psi', 'sin_ally_delta_psi', 'ally_delta_theta',
+              'ally_dist', 'v_ally', 'cos_ally_rel_heading', 'sin_ally_rel_heading', 'theta_ally']
+_ENM_KEYS = ['enm_observable', 'enm_locked', 'locked_by_enm', 'cos_enm_delta_psi',
+             'sin_enm_delta_psi', 'enm_delta_theta', 'enm_dist', 'enm_ATA', 'v_enm',
+             'cos_enm_AA', 'sin_enm_AA', 'occupied',
+             'threat_distance1', 'cos_threat_delta_psi1', 'sin_threat_delta_psi1', 'v_threat1',
+             'threat_distance2', 'cos_threat_delta_psi2', 'sin_threat_delta_psi2', 'v_threat2']
+# 语义相同、跨队友/敌机共用同一槽位的相对几何量：(统一槽名, 敌机字段, 队友字段)
+_SHARED_REL_SPEC = [
+    ('cos_delta_psi', 'cos_enm_delta_psi', 'cos_ally_delta_psi'),
+    ('sin_delta_psi', 'sin_enm_delta_psi', 'sin_ally_delta_psi'),
+    ('delta_theta', 'enm_delta_theta', 'ally_delta_theta'),
+    ('dist', 'enm_dist', 'ally_dist'),
+    ('speed', 'v_enm', 'v_ally'),
+]
+
+
+def unified_slot_layout(fixed_dim, enm_dim, ally_dim):
+    """生成统一槽位表：返回 (统一宽度, 敌机各列落位, 队友各列落位, 自机块宽度)。
+
+    敌机/队友观测按字段语义散射到统一槽位上：_SHARED_REL_SPEC 中的相对几何量落到共享段，
+    其余字段各自独占槽位；不适用槽位在散射时自然补 0（与式(21) 的零填充同构）。
+    """
+    if enm_dim != len(_ENM_KEYS) or ally_dim != len(_ALLY_KEYS):
+        raise ValueError(
+            f'观测维度与统一槽位表不一致：enm_dim={enm_dim}(期望 {len(_ENM_KEYS)}), '
+            f'ally_dim={ally_dim}(期望 {len(_ALLY_KEYS)})；请同步 Algorithms/AMAACWrapper.py '
+            f'的 _ENM_KEYS/_ALLY_KEYS 与 Envs/BattleHomo.py 的字段顺序')
+    rel_base = fixed_dim                                     # 共享相对几何段起点
+    enm_base = rel_base + len(_SHARED_REL_SPEC)               # 敌机独有段起点
+    ally_base = enm_base + (enm_dim - len(_SHARED_REL_SPEC))  # 队友独有段起点
+    shared_slot = {name: rel_base + i for i, (name, _, _) in enumerate(_SHARED_REL_SPEC)}
+    enm_shared = {enm_key: shared_slot[name] for name, enm_key, _ in _SHARED_REL_SPEC}
+    ally_shared = {ally_key: shared_slot[name] for name, _, ally_key in _SHARED_REL_SPEC}
+
+    def _dst(keys, shared, unique_base):
+        dst, n_unique = [], 0
+        for key in keys:
+            if key in shared:
+                dst.append(shared[key])
+            else:
+                dst.append(unique_base + n_unique)
+                n_unique += 1
+        return dst, unique_base + n_unique
+
+    enm_dst, _ = _dst(_ENM_KEYS, enm_shared, enm_base)
+    ally_dst, width = _dst(_ALLY_KEYS, ally_shared, ally_base)
+    return width, enm_dst, ally_dst, fixed_dim
 
 
 def _mlp3(in_dim, hidden):
@@ -120,8 +184,8 @@ class OFEEncoder(nn.Module):
     """观测-实体编码器（图 4，式 20-25）：
 
     序列顺序按论文 (self, teammates, opponents) = [fixed(1), ally(Na), enm(Ne)]；
-    类型专属线性嵌入（declared_deviation 1）→ N_ah 头 AMAAC 注意力层 →
-    首元素 e_1（self token）供 actor/critic 读出。
+    各类型观测先按语义对齐到统一槽位、不适用槽位补 0（式 20-21），再经唯一的共享嵌入层
+    W_o 投影 → N_ah 头 AMAAC 注意力层 → 首元素 e_1（self token）供 actor/critic 读出。
     """
 
     def __init__(self, fixed_dim, enm_shape, ally_shape, embed_dim=64,
@@ -130,20 +194,36 @@ class OFEEncoder(nn.Module):
         self.enm_num = enm_shape[0]
         self.ally_num = ally_shape[0]
         self.embed_dim = embed_dim
-        self.fixed_embed = nn.Linear(fixed_dim, embed_dim)
-        self.enm_embed = nn.Linear(enm_shape[1], embed_dim)
-        self.ally_embed = nn.Linear(ally_shape[1], embed_dim)
+        self.fixed_dim = fixed_dim
+        # 统一槽位表：零填充后全序列共用一个嵌入矩阵（语义相同的相对几何量共用同一列）
+        self.unified_dim, enm_dst, ally_dst, _ = unified_slot_layout(
+            fixed_dim, enm_shape[1], ally_shape[1])
+        # 落位表是常量索引，不入 state_dict（跨机数部署时无需重映射）
+        self.register_buffer('_enm_dst', torch.as_tensor(enm_dst, dtype=torch.long),
+                             persistent=False)
+        self.register_buffer('_ally_dst', torch.as_tensor(ally_dst, dtype=torch.long),
+                             persistent=False)
+        self.embed = nn.Linear(self.unified_dim, embed_dim)  # 唯一的共享嵌入层 W_o（式 23）
         self.layers = nn.ModuleList(
             [AMAACAttentionLayer(embed_dim, n_heads) for _ in range(n_layers)])
+
+    def _pad_token(self, src, dst):
+        """把一类实体的原始观测散射到统一槽位上，不适用槽位补 0（式 21 的零填充）。"""
+        out = src.new_zeros(src.shape[0], src.shape[1], self.unified_dim)
+        out[:, :, dst] = src
+        return out
 
     def forward(self, fixed, enm, ally, enm_mask=None, ally_mask=None):
         # fixed: (B,F), enm: (B,Ne,De), ally: (B,Na,Da)；mask: (B,Ne)/(B,Na) bool
         B = fixed.shape[0]
-        e_f = self.fixed_embed(fixed.unsqueeze(1))  # (B,1,E)
-        e_a = self.ally_embed(ally)                 # (B,Na,E)
-        e_e = self.enm_embed(enm)                   # (B,Ne,E)
-        seq = torch.cat((e_f, e_a, e_e), dim=1)     # 论文顺序 (self, ally*, enm*)
-        N_a, N_e = e_a.shape[1], e_e.shape[1]
+        # 自机块占据统一槽位前 F 列，其余补 0
+        e_f = F.pad(fixed, (0, self.unified_dim - self.fixed_dim)).unsqueeze(1)  # (B,1,U)
+        seq = torch.cat((e_f,
+                         self._pad_token(ally, self._ally_dst),   # (B,Na,U)
+                         self._pad_token(enm, self._enm_dst)),    # (B,Ne,U)
+                        dim=1)                                    # 论文顺序 (self, ally*, enm*)
+        N_a, N_e = ally.shape[1], enm.shape[1]
+        seq = self.embed(seq)                                     # (B,S,E) 共享 W_o
 
         key_mask = None
         if enm_mask is not None or ally_mask is not None:
