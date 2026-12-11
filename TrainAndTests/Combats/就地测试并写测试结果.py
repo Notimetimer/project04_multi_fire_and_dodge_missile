@@ -55,7 +55,7 @@ from _context import load_init_states, load_obs_dims
 TEST_CODE = 'orig'                 # 只实现 orig：VsBaseline_MA.py 的 test_worker
 SUPPORTED_CODES = {'orig': 'VsBaseline_MA.py'}   # unooc / center 属于其它调用链，本脚本不支持
 FORMATIONS = ['wall', 'v']              # 初始队形（红蓝一致）
-DT_MANEUVER = 1                  # 决策/机动步长（秒）
+DT_MANEUVER = 0.4                  # 决策/机动步长（秒）
 N_EPISODES = 5                     # 每个测试点重复场次
 N_SAMPLED = 50                    # 等间距抽取的 checkpoint 数
 PARALLEL_WORKERS = 20              # 并行进程数（= 同时在跑的测试点数）
@@ -63,20 +63,24 @@ TEMPERATURE = 0.3                  # 采样温度（与 VsBaseline_MA_with_homo_
 
 # ============================== 输入变量默认值 ==============================
 RULE_IDS = [1, 3]                  # 规则对手编号
-SCALES = [2,3,4,6] # [2, 4, 6]                 # 对战规模（双方一致）
+SCALES = [4, 6] # [2, 4, 6]     # 对战规模（双方一致）
 # 指定加载网络参数的目录（显式写死，不自动搜索）。切换实验时注释掉一段、放开另一段即可。
 RUN_DIR = os.path.join(r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat",
-    r"2APPO_homo_SLA_1_blackboard_1-run-20261127-222955")
+    r"4APPO_homo_SLA_1_blackboard_1_specR_1-run-20261208-153424")
 """
-2APPO_homo_SLA_1_blackboard_1-run-20261119-210736
-2APPO_homo_SLA_1_blackboard_1-run-20261121-001044
-2APPO_homo_SLA_1_blackboard_1-run-20261121-223540
-2APPO_homo_SLA_1_blackboard_1-run-20261127-222955
-2APPO_homo_SLA_1_blackboard_1-run-20261201-194743
-
-2APPO_homo_SLA_1_blackboard_1-run-20261127-222955
-
+4APPO_homo_SLA_1_blackboard_1_specR_1-run-20261208-153424
+4APPO_homo_SLA_1_blackboard_1_specR_1-run-20261209-092841
 """
+# 2V2训练出的结果，可以部署但在6V6下难堪大用
+# """
+# 2APPO_homo_SLA_1_blackboard_1-run-20261119-210736
+# 2APPO_homo_SLA_1_blackboard_1-run-20261121-001044
+# 2APPO_homo_SLA_1_blackboard_1-run-20261121-223540
+# 2APPO_homo_SLA_1_blackboard_1-run-20261127-222955
+# 2APPO_homo_SLA_1_blackboard_1-run-20261201-194743
+
+# 2APPO_homo_SLA_1_blackboard_1-run-20261127-222955
+# """
 
 # ============================== 其它固定量 ==============================
 DT_MOVE = 0.07

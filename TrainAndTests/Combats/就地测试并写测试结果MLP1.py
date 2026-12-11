@@ -66,10 +66,10 @@ RULE_IDS = [1, 3]                  # 规则对手编号
 SCALES = [2,3,4,6] # [2, 4, 6]                 # 对战规模（双方一致）
 # 指定加载网络参数的目录（显式写死，不自动搜索）。切换实验时注释掉一段、放开另一段即可。
 RUN_DIR = os.path.join(r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat",
-    r"2MAPPO_homo_MLP1_SLA_1-run-20261202-223434")
+    r"2MAPPO_homo_MLP1_SLA_1-run-20261202-231741")
 
 """
-2MAPPO_homo_MLP1_SLA_1-run-20261202-223434   ()
+2MAPPO_homo_MLP1_SLA_1-run-20261202-223434   (√)
 2MAPPO_homo_MLP1_SLA_1-run-20261202-231741   ()
 2MAPPO_homo_MLP1_SLA_1-run-20261203-175310   ()
 
