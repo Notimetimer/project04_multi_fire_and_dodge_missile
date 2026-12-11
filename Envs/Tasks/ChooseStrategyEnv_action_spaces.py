@@ -172,6 +172,11 @@ class ChooseStrategyEnv(Battle):
         mask_output['enm'] = mask_enm
 
         full_obs_unscaled = self.unscale_processed_obs(full_obs)
+        # # [新增] 逐目标"距上次向其发射中距弹的累计时间"(s)：真实物理量(秒)无需 unscale，
+        # # 按敌机 idx 顺序附加，与 enm_infos / mask_enm 槽位一一对应（cooling_t4each_enm 由 BattleHomo.step 维护，
+        # # 发射置 0、每机动步 +dt_maneuver、封顶 120=近期未开火）；供 sep_cool 的逐目标开火冷却门控使用
+        # full_obs_unscaled['cooltime4eachenm'] = np.array(
+        #     [ego.cooling_t4each_enm[i] for i in range(enm_side_num)], dtype=np.float32)
         return information_output, mask_output, full_obs_unscaled
     
     # 不做策略蒸馏，删除反扁平化处理

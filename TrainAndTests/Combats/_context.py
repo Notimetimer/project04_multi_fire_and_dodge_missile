@@ -14,6 +14,8 @@ def take_some_of_rule_inputs(rule_input):
         "weapon_infos": rule_input["weapon_infos"],
         "enm_infos":    rule_input["enm_infos"],
         "ammo":         rule_input["ego_ammo"],
+        # # 逐目标开火冷却（秒），供 ActorWithATTN_sep_cool 按 enm_idx 抽取；旧数据缺该字段时为 None，由 pilot 回退旧口径
+        # "cooltime4eachenm": rule_input.get("cooltime4eachenm"),
     })
 
 

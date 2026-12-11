@@ -37,8 +37,8 @@ if __name__=='__main__':
     
     args.max_episode_len = 15*60
     args.R_cage = 62.00e3
-    COMBAT_SCALE = 6 # 2~6
-    INIT_FORMATION = 'wall'  # 初始队形 wall, wedge, v
+    COMBAT_SCALE = 4 # 2~6
+    INIT_FORMATION = 'wedge'  # 初始队形 wall, wedge, v
     
     # 构建场地边界，南北长54km，东西宽100km的长方形边界
     vertices = load_init_states()['vertices']
@@ -46,7 +46,7 @@ if __name__=='__main__':
     # 加载同构训练目录下的单份 actor（CombatMAPPO_parall_homo 产出：actor_rein{batch}.pt）
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir, 
-                           "2APPO_homo_SLA_1_blackboard_1-run-20261203-112406"
+                           "4APPO_homo_SLA_1_blackboard_1_specR_1-run-20261208-153424"
                            )
     actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*.pt"))
     if not actor_files:

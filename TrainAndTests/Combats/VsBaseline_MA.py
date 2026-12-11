@@ -30,6 +30,7 @@ sys.path.append(project_root)
 from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import *
 from Math_calculates.sub_of_angles import *
 from BasicRules_Homo import basic_rules
+# from Algorithms.ActorWithATTN_sep_cool import ActorWrapper
 from Algorithms.ActorWithATTN import ActorWrapper
 from _context import take_some_of_rule_inputs, load_obs_dims, stack_field, load_init_states, append_experience
 from _context import load_obs_dims, load_init_states
