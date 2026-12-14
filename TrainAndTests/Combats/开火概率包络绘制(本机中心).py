@@ -437,8 +437,9 @@ def main():
             )
             if SAVE_FIG:
                 fig1.savefig(os.path.join(out_dir, base_name + '.png'), dpi=FIG_DPI, bbox_inches='tight')
-                fig1.savefig(os.path.join(out_dir, base_name + '.svg'), bbox_inches='tight')
-                print(f"已保存: {os.path.join(out_dir, base_name)}.png/.svg")
+                print(f"已保存: {os.path.join(out_dir, base_name)}.png")
+                # fig1.savefig(os.path.join(out_dir, base_name + '.svg'), bbox_inches='tight')
+                # print(f"已保存: {os.path.join(out_dir, base_name)}.png/.svg")
             if SHOW_PLOT:
                 plt.show()
             plt.close(fig1)

@@ -359,7 +359,8 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     track_scale_ = track_k_.max() if track_k_.max() > 0 else 1e8
                     r_shaping_special += (track_raw_.max() / track_scale_) * DENSE_REWARD_WEIGHT
                     if ammo > 0: # 有弹药，爬高争取发射机会
-                        r_shaping += (ego.vu/100) * DENSE_REWARD_WEIGHT
+                        # r_shaping += (ego.vu/100) * DENSE_REWARD_WEIGHT  # 【意外，漏了把这个改成special了】
+                        r_shaping_special += (ego.vu/100) * DENSE_REWARD_WEIGHT
                     else: # 没有弹药，不给上升率奖励
                         pass # r_shaping += (-ego.vu/100) * np.sign(ego.alt-5000) * DENSE_REWARD_WEIGHT
             
@@ -426,7 +427,7 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     reward_dict["event"] += FOX3 * max(0.3, 1-(1-0.3)/(4-1)*ego.ammo)
                 # 如果RL不训练开火，就不惩罚开火
                 else:
-                    reward_dict["event"] += 0
+                    reward_dict["event"] += abs(FOX3) / 2
                 ego.last_ammo_whole_cycle = ego.ammo
 
                  # [新增] 开火记录：快照当前观测，登记最新发射的导弹，等待命中/脱靶回填
