@@ -262,7 +262,7 @@ class selector(nn.Module):
         mini_rule_inputs['enm_info'] = {}
         for k, v in enm_infos.items():
             v_t = torch.as_tensor(v, device=enm_idx.device)
-            mini_rule_inputs['enm_info'][k] = v_t.gather(1, enm_idx_col).squeeze(1)  # (B,)
+            mini_rule_inputs['enm_info'][k] = v_t.gather(1, enm_idx_col).squeeze(1).detach().cpu().numpy()  # (B,)
             # 输出[b, 0] = v_t[b, enm_idx_col[b, 0]] = v_t[b, enm_idx[b]]
         return selected_info, enm_idx, mini_rule_inputs, log_prob_enm, ent_enm
 
