@@ -9,11 +9,15 @@ def test_worker_amaac(model_state_dict, rules_num,
                 red_init_ammo=None, blue_init_ammo=None,
                 red_alive_num=None, blue_alive_num=None,
                 temperature=1.0,  # 玻尔兹曼采样温度，仅本测试函数使用；训练 worker_process 不传此参数
-                
+                actor_wrapper_cls=None,  # 红方 actor 类：None 时用 AMAACWrapper.AMAACActorWrapper（原 AMAAC）；
+                                         # 传类时用之（如 PureTDM 变体传 AMAACWrapperPureTDM.AMAACActorWrapper），
+                                         # 使同一评测骨架可加载不同结构的 checkpoint
                 ):
     # ---- 骨架说明：本函数逐行复制自 VsBaseline_MA.test_worker（统一评测只读，未改原件），
     # ---- 唯一实质差异：红方网络类 ActorWithATTN.ActorWrapper -> AMAACActorWrapper；
     # ---- 采样/评测协议（temperature 玻尔兹曼采样、胜负读取、指标口径）与主方法完全一致。
+    # ---- actor_wrapper_cls 为可选注入：变体（PureTDM 等） checkpoint 结构不同时由调用方传入对应类，
+    # ---- 原 AMAAC 调用方不传该参数，行为与此前完全一致。
     import csv
     import glob
     import random
@@ -24,7 +28,10 @@ def test_worker_amaac(model_state_dict, rules_num,
     import torch
     from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import ChooseStrategyEnv
     from BasicRules_Homo import basic_rules
-    from Algorithms.AMAACWrapper import AMAACActorWrapper as ActorWrapper
+    if actor_wrapper_cls is None:
+        from Algorithms.AMAACWrapper import AMAACActorWrapper as ActorWrapper
+    else:
+        ActorWrapper = actor_wrapper_cls
     from _context import take_some_of_rule_inputs, load_obs_dims, stack_field, load_init_states
     from VsBaseline_MA import creat_initial_state
     init_cfg = load_init_states()
