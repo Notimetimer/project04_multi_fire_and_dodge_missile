@@ -18,7 +18,10 @@ from Utilities.LocateDirAndAgents2 import get_latest_log_dir, find_latest_agent_
 # 模型来源：MAPPO 同构训练产出的 ActorWrapper（dict 观测：fixed/enm/ally）
 from Algorithms.ActorWithATTN import ActorWrapper
 
-DIR_NAME = 'MAPPO_homo_SLA_1_blackboard_1-run-20261104-105610'
+DIR_NAME = '4APPO_homo_SLA_1_blackboard_1_specR_1-run-20261206-122605'
+
+# 4APPO_homo_SLA_1_blackboard_1_specR_1-run-20261207-095846
+# 4APPO_homo_SLA_1_blackboard_1_specR_1-run-20261206-122605
 
 EXPERIMENT_NAME = None
 
@@ -31,8 +34,8 @@ MID_TERM = 0      # r_obs[3]  missile_in_mid_term
 T_SHOOT = 31.0 if MID_TERM else 120     # r_obs[21] = T_SHOOT / 120
 
 # 场景参数
-RED_HEIGHT = 8e3
-BLUE_HEIGHT = 8e3
+RED_HEIGHT =  11e3
+BLUE_HEIGHT = 11e3
 AA_HOR_DEG = 180
 DEVICE = 'cpu'
 
