@@ -323,8 +323,8 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                         if id in Rewards:
                             Rewards[id] = sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
                                 special_reward_included * reward_dict["shaping_special"]
-                            ep_return += sum(reward_dict[k] for k in ["event", "end"])
-                            ep_return_by_id[id] += sum(reward_dict[k] for k in ["event", "end"])
+                            ep_return += sum(reward_dict[k] for k in ["event_record", "end"])
+                            ep_return_by_id[id] += sum(reward_dict[k] for k in ["event_record", "end"])
                     # # 记录训练方漏选状况
                     # if whole_sec and len(env.alive_r_uavs) > 0:
                     #     ignore_num_count += 1

@@ -58,6 +58,7 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
             "end": 0,
             "shaping": 0,
             "shaping_special": 0,
+            "event_record": 0,
         }
         # --- [新增] 态势记录 ---
         # 计算是否到达记录周期
@@ -416,16 +417,22 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                 ego.msl_in_4km_t = self.t
                 ego.msl_in_4km_count = total_msl_4km
             
+            reward_dict["event_record"] = reward_dict["event"] # 数值处理
+            
             # 开火奖励/惩罚，通过弹药下降沿判断
             # RL_with_bern=1（默认）：开火惩罚 -5 × ammo 缩放，适合开火-机动同时用RL训练的场景
             # RL_with_bern=0：开火奖励 +5 无缩放，适合不使用RL训练开火的场景
             if ego.ammo < ego.last_ammo_whole_cycle:
                 current_target_id = ego.launched_aim120s[-1].target_id
                 events_this_cycle.append(f'向{current_target_id}开火')
+                # 为主方法设计的开火惩罚(同时也是奖励统计口径)
+                fire_punishment_in_design = FOX3 * max(0.3, 1-(1-0.3)/(4-1)*ego.ammo)
+                # 按照主方法确定奖励统计口径
+                reward_dict["event_record"] += fire_punishment_in_design
                 # 如果RL训练开火，就惩罚开火
                 if RL_with_bern:
-                    reward_dict["event"] += FOX3 * max(0.3, 1-(1-0.3)/(4-1)*ego.ammo)
-                # 如果RL不训练开火，就不惩罚开火
+                    reward_dict["event"] += fire_punishment_in_design
+                # 如果RL不训练开火，就不惩罚开火，甚至奖励
                 else:
                     reward_dict["event"] += abs(FOX3) / 2
                 ego.last_ammo_whole_cycle = ego.ammo

@@ -286,7 +286,7 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
                         if id in ep['return_by_id']:
                             last_reward[id] += sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
                                 special_reward_included * reward_dict["shaping_special"]
-                            sparse_reward = sum(reward_dict[k] for k in ["event", "end"])
+                            sparse_reward = sum(reward_dict[k] for k in ["event_record", "end"])
                             ep_return += sparse_reward
                             ep['return_by_id'][id] += sparse_reward
                     ep['ep_return'] += ep_return

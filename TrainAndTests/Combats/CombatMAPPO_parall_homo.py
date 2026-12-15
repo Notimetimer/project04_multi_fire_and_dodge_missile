@@ -316,8 +316,8 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                         if id in Rewards:
                             Rewards[id] = sum(reward_dict[k] for k in ["event", "end", "shaping"]) + \
                                 special_reward_included * reward_dict["shaping_special"]
-                            ep_return += sum(reward_dict[k] for k in ["event", "end"])
-                            ep_return_by_id[id] += sum(reward_dict[k] for k in ["event", "end"])
+                            ep_return += sum(reward_dict[k] for k in ["event_record", "end"])
+                            ep_return_by_id[id] += sum(reward_dict[k] for k in ["event_record", "end"])
                             
                         # # 【内在奖励模板】：奖励选取“未被跟踪的目标”（只进训练信号，不进 tensorboard），效果不好，不再启用
                         # if id in Rewards:
