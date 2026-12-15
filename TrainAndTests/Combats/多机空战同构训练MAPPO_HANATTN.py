@@ -4,7 +4,7 @@ from TrainAndTests.Combats.CombatMAPPO_parall_homo_HANATTN import *
 from datetime import datetime
 
 # ==========================================================================================
-# 多机空战同构训练MAPPO_HANATTN.py —— HAN 注意力 Actor（Algorithms/ActorWithHANATTN.py）训练启动脚本。
+# 多机空战同构训练MAPPO_HANATTN.py —— HAN 注意力 Actor（Algorithms/ActorWithHANATTNPureTDM.py）训练启动脚本。
 # 组织方式与 多机空战同构训练MAPPO.py / 多机空战同构训练MAPPO_MLP1.py 一致：
 # 本文件只放超参与环境参数，训练器本体在 CombatMAPPO_parall_homo_HANATTN.py
 # （由主方法 CombatMAPPO_parall_homo.py 复制，只换 Actor/测试 worker 来源）。
@@ -22,8 +22,8 @@ DECISION_PERIOD_S = 2  # 论文值 = 1
 
 # 指定中断续训的目录。如果为 None，则正常开启新训练。
 resume_target_dir = None
-# resume_target_dir = os.path.join(r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat",
-#     r"2MAPPO_homo_HANATTN_SLA_1_PPO_fire_0-run-20261126-143415")
+resume_target_dir = os.path.join(r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat",
+    r"4MAPPO_homo_HANATTN_SLA_1_PPO_fire_0_specR_1-run-20261215-121438")
 collape_recover={ # 是否是崩盘后恢复
             "collapsed": False,
             "best_actor_name": None,

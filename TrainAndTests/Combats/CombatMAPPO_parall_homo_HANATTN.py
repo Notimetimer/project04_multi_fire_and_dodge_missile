@@ -3,24 +3,25 @@
 # 来源：TrainAndTests/Combats/CombatMAPPO_parall_homo.py（主方法 MAPPO 训练器，原件只读未改），
 #       来源 commit 6471954（git rev-parse HEAD）。
 # 与主方法只有以下接线差异，环境/奖励/观测/规则对手/自博弈/评测协议/检查点规则全部沿用主方法：
-#   1. ActorWrapper 来源：Algorithms.ActorWithATTN -> Algorithms.ActorWithHANATTN
+#   1. ActorWrapper 来源：Algorithms.ActorWithATTN -> Algorithms.ActorWithHANATTNPureTDM
 #      （master 与采样 worker 两处构造同源，避免同构训练混用两个 actor 定义）。
+#      纯 TDM 改版：动作侧只保留 vert(3)×hor(7)=21 个元动作，无 TIM。
 #   2. 测试 worker 来源：VsBaseline_MA.test_worker -> VsBaseline_MA_HANATTN.test_worker
 #      （副本，仅 ActorWrapper 来源不同；原件只读未改）。
 #   3. 新增 AGENTS.md 要求的试次落盘 run_config.json / trial_meta.json / status.json / stdout.log
 #      （主方法链路没有这部分；只写文件，不参与训练，不影响可比性）。
 #
 # ---- 算法偏差 declared_deviations（与 run_config.json 同一份清单，见 DECLARED_DEVIATIONS）----
-# 以下 D1~D6 摘自 Algorithms/ActorWithHANATTN.py 模块 docstring 的已声明偏差：
+# 以下 D1~D6 摘自 Algorithms/ActorWithHANATTNPureTDM.py 模块 docstring 的已声明偏差：
 #   D1 队友不引出到动作空间：ally token 与 ego/enm 一样参与自注意力（三类实体各自独立
-#      Q/K/V + LayerNorm），但动作头只读 ego（TIM）与 enm（TDM/开火），不读 ally 嵌入。
-#   D2 未实现 RWR 规避掩码：TIM 的 hor 索引 7~11 不在 ActorWithATTN 的规避放行集合 {2,3,4} 内，
-#      照搬会把 TIM 整体禁死，故不做该掩码（与 AMAACWrapper/HanWrapper 一致）。
+#      Q/K/V + LayerNorm），但动作头只读 ego（21 个元动作）与 enm（目标分数/开火），不读 ally 嵌入。
+#   D2 未实现 RWR 规避掩码与 banzai 锁定掩码：机动侧仅受敌机存活掩码约束。
 #   D3 无 SAC/双 Q：论文用 hybrid SAC（熵自动调节、双 Q、离策略）；本入口只保留 PPO 侧，
 #      优化器逻辑在 Algorithms/MAPPOHybrid.py，actor 不含任何 SAC/双 Q/目标网络。
-#   D4 开火目标绑定：TDM 动作的开火目标绑定其机动绑定的敌机，TIM 动作取 j* = argmax_j πF,j
-#      （论文式(19)(26) 恒取 j* 且与机动解耦）；开火仍为统一学习型 Bernoulli 头 + 规则硬门控。
-#   D5 无交叉注意力/PointerNet：敌机选取由 TIM + 逐敌机 TDM 的扁平 masked softmax 一次完成。
+#   D4 开火目标解耦：fire_target 恒为 j* = argmax_j πF,j（训练/部署同口径，式(19)）；
+#      机动目标由扁平分布的敌机块索引决定，二者可不同。
+#   D5 无 TIM 动作：21 个元动作分数（ego token，目标无关）与逐敌机目标分数（e_enm token）
+#      相加后，由一次 masked softmax 同时决定目标与动作；无交叉注意力/PointerNet。
 #   D6 无 MHP 命中预测模型与阈值开火（论文 §III-A、算法1）。
 #   （开火 logit 不做温度缩放，与 ActorWithATTN 测试口径一致，故不再列为偏差）
 # 训练入口层面（本文件新增）的差异：
@@ -58,7 +59,8 @@ from _context import *
 import BasicRules_Homo
 # 必须先import环境再import算法，否则算法可能无法指向设置的算法模块
 from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import ChooseStrategyEnv
-from Algorithms.ActorWithHANATTN import ActorWrapper
+# from Algorithms.ActorWithHANATTN import ActorWrapper
+from Algorithms.ActorWithHANATTNPureTDM import ActorWrapper
 from Algorithms.CriticWrapper import critic_wrapper
 from Algorithms.MAPPOHybrid import MAPPOHybrid
 from Math_calculates.sub_of_angles import sub_of_radian, sub_of_degree
@@ -78,18 +80,21 @@ TEST_RULE_IDS = [0, 1, 2, 3]
 
 # 本入口相对主方法的偏差清单（与文件头注释、run_config.json.declared_deviations 保持同一份）
 DECLARED_DEVIATIONS = [
-    "actor: Algorithms.ActorWithHANATTN.ActorWrapper（HAN 异构自注意力 encoder + TIM/TDM 扁平混合动作头），"
+    "actor: Algorithms.ActorWithHANATTNPureTDM.ActorWrapper（HAN 异构自注意力 encoder + 纯 TDM 21 元动作头），"
     "主方法为 Algorithms.ActorWithATTN.ActorWrapper",
     "D1 队友不引出到动作空间：ally token 与 ego/enm 一样参与自注意力（各自独立 Q/K/V + LayerNorm），"
-    "动作头只读 ego（TIM）与 enm（TDM/开火），不读 ally 嵌入",
-    "D2 未实现 RWR 规避掩码：TIM 的 hor 索引 7~11 不在 ActorWithATTN 的规避放行集合 {2,3,4} 内，"
-    "照搬会禁死 TIM，故不做（与 AMAACWrapper/HanWrapper 一致）",
+    "动作头只读 ego（21 个元动作）与 enm（目标分数/开火），不读 ally 嵌入",
+    "D2 未实现 RWR 规避掩码与 banzai 锁定掩码：机动侧仅受敌机存活掩码约束",
     "D3 无 SAC/双 Q：论文为 hybrid SAC，本入口只保留 PPO 侧（采样 + evaluate_actions 重算），"
     "无熵自动调节/双 Q/目标网络",
-    "D4 开火目标绑定：TDM 动作的开火目标绑定其机动绑定的敌机，TIM 动作取 j*=argmax_j πF,j；"
-    "论文式(19)(26) 恒取 j* 且与机动解耦",
-    "D5 无交叉注意力/PointerNet：敌机选取由 TIM + 逐敌机 TDM 的扁平 masked softmax 一次完成",
+    "D4 开火目标解耦：fire_target 恒为 j*=argmax_j πF,j（训练/部署同口径，式19）；机动目标由"
+    "扁平分布的敌机块索引决定，二者可不同；enm_idx 只表示机动目标，fire_target 单独返回",
+    "D5 无 TIM 动作：21 个元动作分数（ego token，目标无关）与逐敌机目标分数（e_enm token）相加后，"
+    "由一次 masked softmax 同时决定目标与动作；无交叉注意力/PointerNet",
     "D6 无 MHP 命中预测模型与阈值开火（论文 §III-A、算法1）；开火为统一学习型 Bernoulli 头 + 规则硬门控",
+    "D7 开火进 PPO 的开关 RL_with_bern：默认关闭（=0），joint log_prob 与策略熵只含机动分支，"
+    "pilot.fire_head 的唯一梯度来源是 supervised_fire_update 的 BCE（式28）；开关保留，"
+    "显式置 1 可恢复开火参与策略梯度与熵奖励（与 ActorWithATTN/AMAACWrapper 同口径门控）",
     "E1 决策周期：论文 1 s（1 Hz 上层决策 / 100 Hz 底层控制器与动态学），"
     "本入口沿用 2 s 对齐主方法 MAPPO；切换点集中在启动脚本 DECISION_PERIOD_S",
     "E2 训练入口新增 run_config.json / trial_meta.json / status.json / stdout.log 落盘"
@@ -171,7 +176,7 @@ def _setup_trial_artifacts(log_dir, cfg):
         f.write(f"- git_commit: {cfg['source_commit']}\n")
         f.write(f"- 决策周期: {cfg['hyperparams'].get('decision_period_s')} s"
                 f"（论文 1 s；本试次沿用主方法口径）\n")
-        f.write("- actor: Algorithms.ActorWithHANATTN.ActorWrapper\n\n")
+        f.write("- actor: Algorithms.ActorWithHANATTNPureTDM.ActorWrapper\n\n")
         for i, d in enumerate(DECLARED_DEVIATIONS, 1):
             f.write(f"{i}. {d}\n")
 
@@ -249,7 +254,8 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
     import torch
     import numpy as np
     from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import ChooseStrategyEnv
-    from Algorithms.ActorWithHANATTN import ActorWrapper
+    # from Algorithms.ActorWithHANATTN import ActorWrapper
+    from Algorithms.ActorWithHANATTNPureTDM import ActorWrapper
     from BasicRules_Homo import basic_rules
     from _context import take_some_of_rule_inputs, stack_field, load_obs_dims, load_init_states, append_experience
     from Visualize.tacview_visualize2 import Tacview, Tacview_s
@@ -281,7 +287,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                 red_init_ammo = settings.get('red_init_ammo', init_cfg['red_init_ammo'])
                 blue_init_ammo = settings.get('blue_init_ammo', init_cfg['blue_init_ammo'])
                 
-                RL_with_bern = settings.get('RL_with_bern', 1)  # 0 时 RL 的 log_prob/熵不含 fire 分支
+                RL_with_bern = settings.get('RL_with_bern', 0)  # 默认关闭：开火不进 PPO，仅 BCE 训练；显式置 1 恢复 RL 梯度
 
                 # 每回合重新握手：上一局 clear_render 已关闭旧文件，这里新建文件并带 _ep 后缀保证不重名
                 if use_tacview:
@@ -392,7 +398,8 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                                 hor = int(actor_out['hor_idx'].item())
                                 fire = int(actor_out['fire'].item())
                                 enm_idx = int(actor_out['enm_idx'].item())
-                                fire_target = enm_idx
+                                # 开火目标与机动目标解耦：发射走 actor 给出的 j*（无该键时退回机动目标）
+                                fire_target = int(actor_out.get('fire_target', enm_idx))
                                 maneuver_cmds_all[id] = [vert, hor]
                                 target_index_all[id] = enm_idx
                                 fire_flag = bool(fire)
@@ -595,7 +602,7 @@ def run_MLP_simulation(
     use_supervised_fire = 0, # [新增] 开火命中监督更新开关：仅用 fire_obs->hit_record 监督 fc_bern 头
     supervised_fire_buffer_size = 1000, # [新增] 开火记录滚动缓冲容量（FIFO，像off-policy一样滚动更新）
     supervised_fire_batch_size = 128, # [新增] 每次监督更新从缓冲中采样的批大小
-    RL_with_bern = 1, # [新增] 0 时 PPO 更新跳过开火头 fc_bern（log_prob 不计入 bern 项）
+    RL_with_bern = 0, # 默认关闭：PPO 更新不含开火分支（fire_head 仅由 supervised_fire_update 的 BCE 训练）；置 1 恢复 RL 对开火的梯度
     
     init_foramtion_shape = 'wall',
     special_reward_included=1, # 是否接收特殊引导奖励
@@ -670,7 +677,7 @@ def run_MLP_simulation(
         "seed": seed,
         "source_file": "TrainAndTests/Combats/CombatMAPPO_parall_homo.py",
         "source_commit": _git_commit_snapshot(),
-        "actor_class": "Algorithms.ActorWithHANATTN.ActorWrapper",
+        "actor_class": "Algorithms.ActorWithHANATTNPureTDM.ActorWrapper",
         "critic_class": "Algorithms.CriticWrapper.critic_wrapper",
         "trainer_class": "Algorithms.MAPPOHybrid.MAPPOHybrid",
         "paper_decision_period_s": 1.0,

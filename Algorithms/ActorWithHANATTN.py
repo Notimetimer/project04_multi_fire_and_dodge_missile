@@ -10,10 +10,10 @@ Han et al., IEEE TAES 2026）：
   与开火 logit（式 18 的 MLP_F / MLP_D 共享前置处理器，输出头独立）。
 - 式(21)：TIM logits 与各敌机 TDM logits 拼接为一个扁平动作向量，带 mask 的单一
   softmax，即"一次性带 mask 采样"，不做自回归选敌机 → 选机动。
-- 式(19)(20)：开火目标 j* = argmax_j πF,j；本仓库沿用 ActorWithATTN/AMAACWrapper 口径，
-  对"选中敌机"（TDM 动作为其绑定的敌机，TIM 动作为 j*）取 Bernoulli 采样，并把
-  手工禁火规则作为硬 mask 叠到 logit 上（8 条：可观测、40°锥、锁定、俯仰<15°、
-  距离<100km、30s 冷却、弹药>0、敌机存活）。
+- 式(19)(20)(26)：开火目标恒为 j* = argmax_j πF,j，训练与部署同一口径；对 j* 的 πF 做
+  Bernoulli 采样得到开火比特（不设阈值），手工禁火规则作为硬 mask 叠到 logit 上
+  （8 条：可观测、40°锥、锁定、俯仰<15°、距离<100km、30s 冷却、弹药>0、敌机存活），
+  被掩码的敌机 πF≈0，不会成为 j*。开火目标与机动目标解耦（式(19) 与式(21)(22) 两步独立）。
 
 与 Algorithms/AMAACWrapper.py 的动作空间完全一致（直接 import HanWrapper 的
 JPO_TIM_ACTIONS / JPO_TDM_ACTIONS / N_JPO_TIM / N_JPO_TDM，单一事实来源）：
@@ -26,8 +26,9 @@ JPO_TIM_ACTIONS / JPO_TDM_ACTIONS / N_JPO_TIM / N_JPO_TDM，单一事实来源�
    扁平 masked softmax 一并完成，不再有独立的指针网络目标分布。
 2. 队友 token 参与自注意力编码（与本机、敌机一样持有独立 Q/K/V 与 LayerNorm），
    但动作头只读本机 token（TIM）与敌机 token（TDM/开火），不把队友嵌入引出到动作空间。
-3. 论文式(19)(26) 的开火目标恒为 j* 且与机动解耦；本实现为与 ActorWithATTN 的
-   enm_idx 语义对齐，TDM 动作的开火目标绑定其机动绑定的敌机，TIM 动作取 j*。
+3. 开火目标与机动目标解耦：开火目标恒为 j* = argmax_j πF,j（训练/部署同口径，式19），
+   机动目标由扁平 TIM/TDM 分布单独决定（式21）；与 ActorWithATTN/AMAACWrapper 把开火
+   目标绑到机动目标的口径不同，故 get_action 额外返回 fire_target，enm_idx 只表示机动目标。
 4. 未使用 RWR 规避掩码（与 AMAACWrapper 一致）。原因：TIM 的 hor 索引 7~11 不在
    ActorWithATTN/ HanWrapper 的规避放行集合 {2,3,4} 内，照搬会把 TIM 整体禁死，
    与"TIM/TDM 混合动作空间"不对称，故不做该掩码。
@@ -36,19 +37,26 @@ JPO_TIM_ACTIONS / JPO_TDM_ACTIONS / N_JPO_TIM / N_JPO_TDM，单一事实来源�
    MAPPOHybrid，本文件不含任何 SAC/双 Q/目标网络逻辑。
 6. 无 MHP 命中预测模型与阈值开火（论文 §III-A、算法1）：开火为本仓库统一的学习型
    Bernoulli 头 + 规则硬门控。
-7. 温度只缩放机动 logits（扁平 TIM/TDM 分布），开火 Bernoulli 的 logit 不做温度缩放；
-   采样端与 evaluate_actions 端口径一致。
+7. 温度只缩放机动 logits（扁平 TIM/TDM 分布），开火目标的选取与开火 Bernoulli 的 logit
+   都不做温度缩放；采样端与 evaluate_actions 端口径一致。
+8. 开火是否进 PPO 目标由开关 RL_with_bern 门控（与 ActorWithATTN/AMAACWrapper 同口径），
+   默认关闭（RL_with_bern=0）：joint log_prob 与策略熵只含机动分支，pilot.fire_head 的
+   唯一梯度来源是 MAPPOHybrid.supervised_fire_update 的 BCE（式28）；显式传 1 可恢复
+   开火参与策略梯度与熵奖励。
 
 接口约定与 Algorithms/ActorWithATTN.py / AMAACWrapper.py 保持一致（可被
 MAPPOHybrid 直接驱动）：
 - get_action(agent_inputs, mask_inputs, rule_inputs, temperature=..., enm_idx=...) →
-  {'enm_idx','vert_idx','hor_idx','fire','fire_mask','flat_idx','log_prob_enm','log_prob_act'}；
-  log_prob_enm = log π_flat（含 TDM 目标绑定），log_prob_act = log p_fire，二者之和为
-  联合动作 log_prob（与 evaluate_actions['log_prob'] 同一语义）。
+  {'enm_idx','fire_target','vert_idx','hor_idx','fire','fire_mask','flat_idx',
+   'log_prob_enm','log_prob_act'}；
+  enm_idx 为机动目标（TDM 组号；TIM 取 j*），fire_target 为开火目标 j*，二者可以不同；
+  log_prob_enm = log π_flat（含 TDM 目标绑定），log_prob_act = log p_fire（fire_included_in_rl
+  为 True 时）否则为 0；默认关闭开关时联合动作 log_prob 即 log_prob_enm。
 - evaluate_actions(agent_inputs, mask_inputs, rule_inputs, actions) →
   {'log_prob','log_prob_enm','log_prob_act','entropy','entropy_details',
    'fire_prob_max','fire_prob_min'}；actions 键与采集侧 Last_Actions 一致
-  （vert / hor / fire / enm_idx）。
+  （vert / hor / fire / enm_idx）；fire 是否计入 log_prob/熵由 RL_with_bern 开关门控
+  （默认关闭）。
 - evaluate_fire(agent_inputs, enm_idx, hit) → BCE-with-logits（带梯度），并暴露
   actor.pilot.fire_head 供 MAPPOHybrid.supervised_fire_update 冻结/优化。
 - rule_inputs 为 stack_field([take_some_of_rule_inputs(rule_input)]) 之后的 batched dict。
@@ -203,7 +211,7 @@ class ActorWrapper(nn.Module):
 
     def __init__(self, fixed_dim, enm_shape, ally_shape,
                  embed_dim=32, attn_layers=2, mlp_hidden=128,
-                 device='cpu', RL_with_bern=1, **_unused):
+                 device='cpu', RL_with_bern=0, **_unused):
         super().__init__()
         self.fixed_dim = fixed_dim
         self.enm_shape = tuple(enm_shape)
@@ -212,7 +220,9 @@ class ActorWrapper(nn.Module):
         self.enm_num = self.enm_shape[0]
         self.ally_num = self.ally_shape[0]
         self.n_maneuver = N_TIM + self.enm_num * N_TDM
-        # fire_included_in_rl=0 时 RL 的 log_prob/熵不含 fire 分支（口径同 ActorWithATTN）
+        # 开火是否进入 PPO 的 log_prob/熵（与 ActorWithATTN/AMAACWrapper 同口径门控）：
+        # 默认关闭（RL_with_bern=0）→ fire_head 仅由 supervised_fire_update 的 BCE 训练（式28）；
+        # 显式传 1 可恢复"开火也参与 PPO 策略梯度与熵奖励"。
         self.fire_included_in_rl = bool(RL_with_bern)
 
         self.encoder = HANEntityEncoder(
@@ -334,11 +344,16 @@ class ActorWrapper(nn.Module):
             'enm_mask': enm_mask,
         }
 
+    def _fire_target(self, fire_probs, enm_mask):
+        """式(19)：开火目标 j* = argmax_j π_F,j（门控/阵亡已把对应 logit 压成 p=0，不会被选中）。"""
+        return fire_probs.masked_fill(~enm_mask, 0.0).argmax(dim=-1)
+
     def _decode_flat(self, flat_idx, fire_probs, enm_mask):
         """一次性采样的扁平索引 → (vert, hor, enm_idx)。
 
-        TIM：目标无关，交互目标取开火概率最高的敌机 j*（与 AMAACWrapper 同口径）；
+        TIM：目标无关，交互目标取开火目标 j*（与 AMAACWrapper 同口径）；
         TDM：目标绑定所属敌机组。 (vert,hor) 查 TIM/TDM 动作表。
+        注意 enm_idx 只是机动目标，开火目标由 _fire_target 另行给出（偏差 3）。
         """
         tim_table, tdm_table = self._tim_table, self._tdm_table
         is_tim = flat_idx < N_TIM
@@ -347,8 +362,7 @@ class ActorWrapper(nn.Module):
         tdm_enm = torch.div(r, N_TDM, rounding_mode='floor')
         tdm_idx = r % N_TDM
 
-        p_all = fire_probs.masked_fill(~enm_mask, 0.0)
-        j_star = p_all.argmax(dim=-1)
+        j_star = self._fire_target(fire_probs, enm_mask)
 
         enm_idx = torch.where(is_tim, j_star, tdm_enm)
         vert_idx = torch.where(is_tim, tim_table[tim_idx, 0], tdm_table[tdm_idx, 0])
@@ -371,13 +385,17 @@ class ActorWrapper(nn.Module):
     # ------------------------------------------------------------------ 采样接口
     def get_action(self, agent_inputs, mask_inputs, rule_inputs, h=None,
                    temperature=1.0, enm_idx=None):
-        """一次性 masked softmax 采样机动 + 对选中敌机 Bernoulli 采样开火（PPO 行为策略）。
+        """一次性 masked softmax 采样机动 + 对开火目标 j* 的 π_F 做 Bernoulli 采样（PPO 行为策略）。
 
-        enm_idx：外部指派目标槽位（仅部署/测试），把 TDM 组限制到该敌机；训练必须为 None。
+        开火目标恒为 j* = argmax_j π_F,j（式19，训练/部署同一口径，不受 temperature 影响），
+        temperature 只缩放机动分布；enm_idx 是机动目标，fire_target 是开火目标，两者可不同。
+        enm_idx：外部指派目标槽位（仅部署/测试），把 TDM 组限制到该敌机并同时作为开火目标；
+        训练必须为 None。
         """
         with torch.no_grad():
             out = self._policy_logits(agent_inputs, mask_inputs, rule_inputs)
             logits = out['logits_flat_masked']
+            fire_target = None
 
             if enm_idx is not None:
                 enm_idx = torch.as_tensor(enm_idx, dtype=torch.long,
@@ -389,6 +407,8 @@ class ActorWrapper(nn.Module):
                     sl = slice(N_TIM + j * N_TDM, N_TIM + (j + 1) * N_TDM)
                     restrict[:, sl] = (enm_idx == j).unsqueeze(-1)
                 logits = logits.masked_fill(~restrict, -_MASK_VAL)
+                # 外部指派了目标时，开火也跟着走该目标（否则该指派对发射无意义）
+                fire_target = enm_idx
 
             temp = max(temperature, 1e-3)
             maneuver_dist = Categorical(logits=logits / temp)
@@ -396,20 +416,25 @@ class ActorWrapper(nn.Module):
             log_prob_maneuver = maneuver_dist.log_prob(flat_idx)
 
             fire_probs = torch.sigmoid(out['fire_logits_masked'])
+            # enm_idx 解出来的是机动目标；开火目标单独取 j*（训练/部署同口径，偏差 3）
             enm_idx, vert_idx, hor_idx = self._decode_flat(
                 flat_idx, fire_probs, out['enm_mask'])
+            if fire_target is None:
+                fire_target = self._fire_target(fire_probs, out['enm_mask'])
 
-            # 对选中目标的开火分布（gate 已掩码到 logit 上，被禁火时 p≈0）
-            # 温度只作用于机动分布：开火 logit 不做温度缩放，与 ActorWithATTN 的测试口径一致
+            # 对开火目标 j* 的开火分布（gate 已掩码到 logit 上，被禁火时 p≈0，采样必为 0）
+            # 温度只作用于机动分布：开火 logit 不做温度缩放
             fire_logit_sel = out['fire_logits_masked'].gather(
-                1, enm_idx.unsqueeze(1)).squeeze(1)
+                1, fire_target.unsqueeze(1)).squeeze(1)
             fire_dist = Bernoulli(logits=fire_logit_sel)
             fire = fire_dist.sample().to(torch.long)
+            # 门控开关：fire_included_in_rl=0（默认）时开火不进 PPO 的行为 log_prob
             log_prob_fire = fire_dist.log_prob(fire.to(torch.float32)) \
                 if self.fire_included_in_rl else torch.zeros_like(log_prob_maneuver)
 
         return {
             'enm_idx': enm_idx,
+            'fire_target': fire_target,
             'vert_idx': vert_idx,
             'hor_idx': hor_idx,
             'fire': fire,
@@ -426,6 +451,9 @@ class ActorWrapper(nn.Module):
 
         actions 键与采集侧 Last_Actions 一致：vert / hor / fire / enm_idx；
         (vert,hor,enm_idx) 重编码为扁平机动索引后取 log π_flat。
+        开火是否计入由 self.fire_included_in_rl（RL_with_bern，默认关闭）门控：
+        关闭时 log_prob_act=0、熵只含机动（fire_head 仅受 BCE 训练，式28）；
+        开启时 fire 也参与策略梯度与熵奖励。开火目标 j* 由策略当场重算（与 get_action 同口径）。
         """
         device = self.device
         out = self._policy_logits(agent_inputs, mask_inputs, rule_inputs)
@@ -440,13 +468,15 @@ class ActorWrapper(nn.Module):
         log_prob_enm = maneuver_dist.log_prob(flat_idx)
         ent_maneuver = maneuver_dist.entropy()
 
-        # 开火分支：取回放时选中目标的 logit（gate 掩码后），与采样端同一分布语义；
-        # 与采样端一致不做温度缩放（温度只作用于机动分布，evaluate_actions 本身也不收 temperature）
-        fire_logit_sel = out['fire_logits_masked'].gather(1, enm_idx.unsqueeze(1)).squeeze(1)
+        # 开火目标 j* 当场重算（Last_Actions 未存 fire_target，与 get_action 同口径）
+        fire_probs = torch.sigmoid(out['fire_logits_masked'])
+        fire_target = self._fire_target(fire_probs, out['enm_mask'])
+        fire_logit_sel = out['fire_logits_masked'].gather(1, fire_target.unsqueeze(1)).squeeze(1)
         fire_dist = Bernoulli(logits=fire_logit_sel)
+        fire_gate_sel = out['fire_gate'].gather(1, fire_target.unsqueeze(1)).squeeze(1)
+        # 门控：关闭时开火不进 log_prob 与熵（与 ActorWithATTN/AMAACWrapper 口径一致）
         log_prob_fire = fire_dist.log_prob(fire.to(torch.float32)) \
             if self.fire_included_in_rl else torch.zeros_like(log_prob_enm)
-        fire_gate_sel = out['fire_gate'].gather(1, enm_idx.unsqueeze(1)).squeeze(1)
         ent_fire = fire_dist.entropy() * fire_gate_sel.to(torch.float32) \
             if self.fire_included_in_rl else torch.zeros_like(ent_maneuver)
 

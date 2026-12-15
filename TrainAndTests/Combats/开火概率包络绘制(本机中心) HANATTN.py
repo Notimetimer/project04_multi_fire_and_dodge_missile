@@ -19,14 +19,16 @@ from Utilities.LocateDirAndAgents2 import get_latest_log_dir, find_latest_agent_
 
 # ======================= 可配置参数区 =======================
 # 模型来源：HAN 异构注意力 actor（encoder + HANPilot：TIM/TDM 扁平机动 + 逐敌机开火）
-from Algorithms.ActorWithHANATTN import ActorWrapper
+# from Algorithms.ActorWithHANATTN import ActorWrapper
+from Algorithms.ActorWithHANATTNPureTDM import ActorWrapper
 
 # 权重来源：只加载磁盘上已有的 checkpoint，本脚本不包含任何预训练流程。
 # DIR_NAME：训练产出的 run 目录名（相对 logs/combat）
-# WEIGHTS_FILE：直接指定文件名（如 'actor_rein2.pt' 或 'hanattn_fire_pretrained.pt'）；
-#               为 None 时按 PROGRESS_LIST 的百分比在 DIR_NAME 中自动挑选 actor_rein*.pt
-DIR_NAME = '4MAPPO_homo_HANATTN_SLA_1_PPO_fire_0_specR_1-run-20261211-001312'
-WEIGHTS_FILE = 'actor_rein168.pt'
+# WEIGHTS_FILE：直接指定文件名（如 'actor_rein168.pt' 或 'hanattn_fire_pretrained.pt'），
+#               填了有效文件名就按该版本加载；
+#               为 None 时加载 DIR_NAME 中步数最大的 actor_rein<N>.pt（N 最大即最新）
+DIR_NAME = '4MAPPO_homo_HANATTN_SLA_1_PPO_fire_0_specR_1-run-20261211-230121'
+WEIGHTS_FILE = None
 
 # 抽取进度为几%的actor参数 / 弹药量（循环遍历所有组合）
 PROGRESS_LIST = [100]  # select_progress_percentage (%)
@@ -290,10 +292,12 @@ def main():
     else:
         if not os.path.isdir(log_dir):
             raise FileNotFoundError(f"未找到训练目录：{log_dir}")
-        agent_path = select_agent_by_progress(log_dir, PROGRESS_LIST[0])
+        # agent_path = select_agent_by_progress(log_dir, PROGRESS_LIST[0])
+        # WEIGHTS_FILE 为 None：取步数最大的 actor_rein<N>.pt（N 最大即最新权重）
+        agent_path = find_latest_agent_path(log_dir)
         if not agent_path:
             raise FileNotFoundError(f"'{log_dir}' 中没有 actor_rein*.pt")
-        print(f"使用自动选取权重：{agent_path}")
+        print(f"使用最新权重：{agent_path}")
 
     # 输出目录（相对 project_root），不存在则创建
     out_dir = os.path.join(project_root, OUT_DIR_NAME)
@@ -373,8 +377,9 @@ def main():
             )
             if SAVE_FIG:
                 fig1.savefig(os.path.join(out_dir, base_name + '.png'), dpi=FIG_DPI, bbox_inches='tight')
-                fig1.savefig(os.path.join(out_dir, base_name + '.svg'), bbox_inches='tight')
-                print(f"已保存: {os.path.join(out_dir, base_name)}.png/.svg")
+                print(f"已保存: {os.path.join(out_dir, base_name)}.png")
+                # fig1.savefig(os.path.join(out_dir, base_name + '.svg'), bbox_inches='tight')
+                # print(f"已保存: {os.path.join(out_dir, base_name)}.png/.svg")
             if SHOW_PLOT:
                 plt.show()
             plt.close(fig1)

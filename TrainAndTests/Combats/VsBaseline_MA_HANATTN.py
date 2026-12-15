@@ -1,7 +1,7 @@
 # ==========================================================================================
 # VsBaseline_MA_HANATTN.py —— 测试 worker 副本（HAN 注意力 Actor 变体专用）。
 # 来源：TrainAndTests/Combats/VsBaseline_MA.py（原件只读，未改动），来源 commit 6471954。
-# 与原件唯一差异：ActorWrapper 来源由 Algorithms.ActorWithATTN 换为 Algorithms.ActorWithHANATTN。
+# 与原件唯一差异：ActorWrapper 来源由 Algorithms.ActorWithATTN 换为 Algorithms.ActorWithHANATTNPureTDM。
 # 评测协议（规则对手、初始条件、胜负判定、num_runs、temperature、dt_maneuver）与原件完全一致。
 # ==========================================================================================
 
@@ -35,7 +35,8 @@ sys.path.append(project_root)
 from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import *
 from Math_calculates.sub_of_angles import *
 from BasicRules_Homo import basic_rules
-from Algorithms.ActorWithHANATTN import ActorWrapper
+# from Algorithms.ActorWithHANATTN import ActorWrapper
+from Algorithms.ActorWithHANATTNPureTDM import ActorWrapper
 from _context import take_some_of_rule_inputs, load_obs_dims, stack_field, load_init_states
 from _context import load_obs_dims, load_init_states
 
@@ -247,7 +248,8 @@ def test_worker(model_state_dict, rules_num,
                             enm_idx = int(actor_out['enm_idx'].item())
                             maneuver_cmds_all[id] = [vert, hor]
                             target_index_all[id] = enm_idx
-                            fire_target = enm_idx
+                            # 开火目标与机动目标解耦：发射走 actor 给出的 j*（无该键时退回机动目标）
+                            fire_target = int(actor_out.get('fire_target', enm_idx))
                             fire_flag = bool(fire)
                         else:
                             # 如果类型是规则智能体而非神经网络
@@ -398,7 +400,7 @@ if __name__=='__main__':
     # 因此这里用两种都覆盖的模式，避免同构目录被 *_*.pt 模式排除掉。
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir, 
-                           "4MAPPO_homo_HANATTN_SLA_1_PPO_fire_1-run-20261207-193817"
+                           "4MAPPO_homo_HANATTN_SLA_1_PPO_fire_0_specR_1-run-20261211-230121"
                            )
     actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*.pt"))
     if not actor_files:
