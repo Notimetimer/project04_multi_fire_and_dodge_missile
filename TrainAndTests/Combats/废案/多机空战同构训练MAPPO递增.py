@@ -1,6 +1,6 @@
 import os, sys
 from _context import *
-from TrainAndTests.Combats.CombatMAPPO_parall_homo_growing import *
+from TrainAndTests.Combats.废案.CombatMAPPO_parall_homo_growing import *
 from datetime import datetime
 from Algorithms.ActorWithATTN import load_mask_config
 
