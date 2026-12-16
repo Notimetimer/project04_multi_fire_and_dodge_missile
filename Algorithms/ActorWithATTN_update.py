@@ -449,7 +449,7 @@ class pilot(nn.Module):
 class ActorWrapper(nn.Module):
     def __init__(self, fixed_dim, enm_shape, ally_shape,
                  embed_dim=64, hidden_dims=(256, 256), device='cpu', RL_with_bern=1,
-                 enm_chosen_override=None, norm='none'):
+                 enm_chosen_override=None, norm='ln'):  # None ln rms
         super().__init__()
         self.fixed_dim = fixed_dim
         # fire_included_in_rl=0 时 RL 的动作 log_prob 与策略熵都不含 fire 分支，
