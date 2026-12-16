@@ -15,7 +15,9 @@
 # 以下 D1~D6 摘自 Algorithms/ActorWithHANATTNPureTDM.py 模块 docstring 的已声明偏差：
 #   D1 队友不引出到动作空间：ally token 与 ego/enm 一样参与自注意力（三类实体各自独立
 #      Q/K/V + LayerNorm），但动作头只读 ego（21 个元动作）与 enm（目标分数/开火），不读 ally 嵌入。
-#   D2 未实现 RWR 规避掩码与 banzai 锁定掩码：机动侧仅受敌机存活掩码约束。
+#   D2 机动掩码与 ActorWithATTN 同阈值：warning 按 sin_threat_delta_psi 符号压 hor
+#      （{2,3}/{2,3,4}/{3,4}）；banzai（dist<18km 且锁定关系 且 最近发射≥50s）按敌机逐块
+#      限制到 (vert=1,hor=0)，且优先于 warning。
 #   D3 无 SAC/双 Q：论文用 hybrid SAC（熵自动调节、双 Q、离策略）；本入口只保留 PPO 侧，
 #      优化器逻辑在 Algorithms/MAPPOHybrid.py，actor 不含任何 SAC/双 Q/目标网络。
 #   D4 开火目标解耦：fire_target 恒为 j* = argmax_j πF,j（训练/部署同口径，式(19)）；
@@ -84,7 +86,8 @@ DECLARED_DEVIATIONS = [
     "主方法为 Algorithms.ActorWithATTN.ActorWrapper",
     "D1 队友不引出到动作空间：ally token 与 ego/enm 一样参与自注意力（各自独立 Q/K/V + LayerNorm），"
     "动作头只读 ego（21 个元动作）与 enm（目标分数/开火），不读 ally 嵌入",
-    "D2 未实现 RWR 规避掩码与 banzai 锁定掩码：机动侧仅受敌机存活掩码约束",
+    "D2 机动掩码与 ActorWithATTN 同阈值（18km/50s）：warning 按 sin_threat_delta_psi 符号压 hor"
+    "（{2,3}/{2,3,4}/{3,4}），banzai 逐敌机块限制到 (vert=1,hor=0) 且优先于 warning",
     "D3 无 SAC/双 Q：论文为 hybrid SAC，本入口只保留 PPO 侧（采样 + evaluate_actions 重算），"
     "无熵自动调节/双 Q/目标网络",
     "D4 开火目标解耦：fire_target 恒为 j*=argmax_j πF,j（训练/部署同口径，式19）；机动目标由"

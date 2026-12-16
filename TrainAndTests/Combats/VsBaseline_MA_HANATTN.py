@@ -387,7 +387,7 @@ if __name__=='__main__':
     RULES_NUM = 5      # 蓝方规则编号
     N_EPISODES = 3    # 测试场次  10
     TEMPERATURE = 0.3  # 采样温度：<1更贪婪（机动/目标选取决策趋于确定）
-    COMBAT_SCALE = 6
+    COMBAT_SCALE = 3
     
     args.max_episode_len = 15*60
     args.R_cage = 62.00e3
@@ -400,7 +400,7 @@ if __name__=='__main__':
     # 因此这里用两种都覆盖的模式，避免同构目录被 *_*.pt 模式排除掉。
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir, 
-                           "4MAPPO_homo_HANATTN_SLA_1_PPO_fire_0_specR_1-run-20261211-230121"
+                           "4MAPPO_homo_HANATTN_SLA_1_PPO_fire_0_specR_1-run-20261215-170421"
                            )
     actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*.pt"))
     if not actor_files:

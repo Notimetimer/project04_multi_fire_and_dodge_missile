@@ -12,11 +12,19 @@ masked softmax（与 Algorithms/AMAACWrapperPureTDM.py 同一套动作语义）�
   * 目标分数 t_j 由逐敌机 token 出；
   * 联合 logits = t_j + m_k，扁平索引 a = j*21 + vert*7 + hor，单一 masked softmax；
   * 开火：逐敌机 logit + 手工禁火门控，开火目标恒为 j* = argmax_j πF,j。
+- 机动掩码（与 ActorWithATTN 同语义、同阈值）：
+  * warning：仅当 agent 收到 RWR 告警时，按 sin_threat_delta_psi 符号压水平位，
+    允许集合分别为 {2,3} / {2,3,4} / {3,4}，vert 3 个全保留；对全部敌机块均匀广播；
+  * banzai：逐敌机判定（dist<18km 且与我/它锁定 且 最近发射≥50s），命中者该敌机块的
+    21 个动作只留 (vert=1,hor=0)，其余置 -1e8；优先于 warning（整块替换）。
 
 已声明偏差（declared_deviations，合并/写结论前须同步进 run_config.json）：
 1. 队友 token 参与自注意力编码，但动作头只读 ego（21 个元动作）与 enm（目标分数/开火），
    不把队友嵌入引出到动作空间（与原 HAN actor 一致）。
-2. 未使用 RWR 规避掩码与 banzai 锁定掩码：机动侧仅受敌机存活掩码约束。
+2. 机动掩码已按 ActorWithATTN 实现，但 banzai 的作用域做了联合动作空间适配：主方法对
+   "已选中的单个目标"整行强制 (vert=1,hor=0)，本实现改为"逐敌机块限制"——哪个敌机满足
+   banzai 条件就只保留它的 (1,0)，其余敌机块仍按 warning 后的集合可选，从而保留目标自由度。
+   该适配会破坏 logits 的可加分解（仅存在于 banzai 命中的状态）。
 3. 无 TIM 动作：动作空间 = N_enm × 21，21 个元动作与目标无关（ego token），目标分数逐敌机
    （e_enm token），二者相加后一次 softmax；原 ActorWithHANATTN 为 TIM(11) + 逐敌机 TDM(6)。
 4. 开火目标与机动目标解耦：fire_target 恒为 j*（训练/部署同口径），机动目标由扁平分布的
@@ -52,10 +60,21 @@ from torch.distributions import Bernoulli, Categorical
 import torch.nn.functional as F
 
 # 垂直/水平动作维度直接 import 自 ActorWithATTN（单一事实来源，保证与主方法动作空间逐位一致；
-# 仅只读引用，不修改 ActorWithATTN）
-from Algorithms.ActorWithATTN import VERT_DIM, HOR_DIM
+# 仅只读引用，不修改 ActorWithATTN）；banzai 阈值同样从主方法引入，避免两处漂移
+from Algorithms.ActorWithATTN import (
+    VERT_DIM, HOR_DIM,
+    BANZAI_DIST, BANZAI_HOR_IDX, BANZAI_VERT_IDX, BANZAI_COOLDOWN_T,
+)
 
 _MASK_VAL = 1e8  # 掩码填充值（-inf 量级），与 ActorWithATTN/ActorWithHANATTN 口径一致
+
+# warning 时按 sin_threat_delta_psi 符号生成的 hor 掩码表（与 ActorWithATTN._warning 逐位一致）
+# hor 顺序：前，右前，右，后，左，左前，巡逻；0=允许，-1=禁止
+_WARNING_HOR_TABLE = {
+    1: [-1, -1, 0, 0, -1, -1, -1],
+    0: [-1, -1, 0, 0, 0, -1, -1],
+    -1: [-1, -1, -1, 0, 0, -1, -1],
+}
 
 # 每个敌机的联合动作数：vert × hor 扁平展开（组内索引 = vert*HOR_DIM + hor）
 N_ACT = VERT_DIM * HOR_DIM
@@ -264,6 +283,43 @@ class ActorWrapper(nn.Module):
         gate = torch.as_tensor(gate, dtype=torch.bool, device=device) & enm_mask
         return gate
 
+    # ------------------------------------------------------------------ 机动规则掩码
+    def _warning_delta(self, rule_inputs, B, device):
+        """RWR 告警下的水平动作掩码 (B, HOR_DIM)：禁止位为 -1e8，允许位为 0。
+
+        与 ActorWithATTN._warning 逐位一致：只压 hor，不压 vert；按 sin_threat_delta_psi
+        符号选表，无告警的样本整行为 0。
+        """
+        RWR = (rule_inputs or {}).get('RWR_infos', {}) or {}
+        warning = np.asarray(RWR.get('warning', np.zeros(B))).reshape(-1).astype(bool)
+        sin_dp = np.asarray(RWR.get('sin_threat_delta_psi', np.zeros(B))).reshape(-1)
+        delta = np.zeros((B, HOR_DIM), dtype=np.float32)
+        if warning.any():
+            sign = np.sign(sin_dp)
+            for s, table in _WARNING_HOR_TABLE.items():
+                sel = (sign == s) & warning
+                if np.any(sel):
+                    delta[sel] = np.array(table, dtype=np.float32) * _MASK_VAL
+        return torch.as_tensor(delta, dtype=torch.float32, device=device)
+
+    def _banzai_hit(self, rule_inputs, enm_mask, B, ne, device):
+        """逐敌机 banzai 判定 (B, Ne)：dist<18km 且 (我锁它 | 它锁我) 且最近发射≥50s。
+
+        与 ActorWithATTN._banzai 同阈值；区别是这里按敌机逐架判定（联合动作空间里
+        "目标"尚未采样），阵亡/无效敌机不参与。
+        """
+        if not rule_inputs:
+            return torch.zeros(B, ne, dtype=torch.bool, device=device)
+        enm_infos = rule_inputs.get('enm_infos', {}) or {}
+        weapon = rule_inputs.get('weapon_infos', {}) or {}
+        ed = np.asarray(enm_infos.get('enm_dist', np.full((B, ne), np.inf))).reshape(B, ne)
+        el = np.asarray(enm_infos.get('enm_locked', np.zeros((B, ne)))).reshape(B, ne).astype(bool)
+        lb = np.asarray(enm_infos.get('locked_by_enm', np.zeros((B, ne)))).reshape(B, ne).astype(bool)
+        t_fly = np.asarray(weapon.get('missile_t_fly', np.full(B, 1e9))).reshape(-1)
+        not_gonna_hit = (t_fly >= BANZAI_COOLDOWN_T)                       # (B,)
+        banzai = (ed < BANZAI_DIST) & (el | lb) & not_gonna_hit[:, None]
+        return torch.as_tensor(banzai, dtype=torch.bool, device=device) & enm_mask
+
     # ------------------------------------------------------------------ 核心前向
     def _policy_logits(self, agent_inputs, mask_inputs, rule_inputs):
         """encoder 编码 → 联合机动 logits（masked）与逐敌机开火 logits（raw/masked）。
@@ -281,7 +337,23 @@ class ActorWrapper(nn.Module):
 
         ne = enm.shape[1]   # 当前批的敌机数（随课程规模变化）
         # 联合 logits：可加分解 score(j,k) = t_j + m_k（动作分数不随目标变化）
-        logits_joint = heads['target'].unsqueeze(-1) + heads['act'].unsqueeze(1)  # (B, Ne, 21)
+        base_joint = heads['target'].unsqueeze(-1) + heads['act'].unsqueeze(1)    # (B, Ne, 21)
+
+        # warning：只压 hor，广播到全部敌机块与 vert（保留可加分解的形状）
+        delta_hor = self._warning_delta(rule_inputs, B, device)                    # (B, 7)
+        logits_warned = (base_joint.reshape(B, ne, VERT_DIM, HOR_DIM)
+                         + delta_hor.view(B, 1, 1, HOR_DIM)).reshape(B, ne, N_ACT)
+
+        # banzai：与主方法一致做"整行替换"——命中块只留 (vert=1,hor=0)，且该位置取
+        # 未叠 warning 的原始分数，避免 warning 把 hor=0 压成 -1e8 后整块全被掩码
+        banzai = self._banzai_hit(rule_inputs, enm_mask, B, ne, device)            # (B, Ne)
+        if banzai.any():
+            slot = BANZAI_VERT_IDX * HOR_DIM + BANZAI_HOR_IDX
+            logits_banzai = torch.full_like(base_joint, -_MASK_VAL)
+            logits_banzai[..., slot] = base_joint[..., slot]
+            logits_joint = torch.where(banzai.unsqueeze(-1), logits_banzai, logits_warned)
+        else:
+            logits_joint = logits_warned
 
         # 仅目标掩码：敌机 j 的 21 个动作随敌机存活/有效掩码整体开关
         maneuver_mask = enm_mask.unsqueeze(-1).expand(
