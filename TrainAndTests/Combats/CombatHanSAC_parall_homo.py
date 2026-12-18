@@ -44,7 +44,7 @@ from _context import *
 import BasicRules_Homo
 # 必须先import环境再import算法，否则算法可能无法指向设置的算法模块
 from Envs.Tasks.ChooseStrategyEnv_terminate_and_reward import ChooseStrategyEnv
-from Algorithms.HanWrapper import HanWrapper
+from Algorithms.HanWrapper import HanWrapper, N_ACT
 from Algorithms.HANSACHybrid import HANSACHybrid
 from Math_calculates.sub_of_angles import sub_of_radian, sub_of_degree
 from Visualize.tensorboard_visualize import TensorBoardLogger
@@ -142,10 +142,29 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
             rule_inputs_[uid] = rule_input
         return agent_inputs_, mask_inputs_, rule_inputs_
 
-    def _obs_triple(oid, agent_inputs_, mask_inputs_, rule_inputs_):
+    def _read_state_all():
+        """[修复2·2026-12-17] 全状态（privileged）观测：仅红方学生需要，供 critic/双 Q 使用。
+
+        与 actor 的 pomdp=1 观测（含记忆外推）不同，reward_fn=1 走 base_obs 的全量分支，
+        不做可见性替换、也不写 state_memory；维度结构与 agent_input 完全一致，可直接喂
+        HanWrapper.critic_backbone。死机返回占位观测，对应当前 transition 被 active_mask 排除。
+        """
+        states_, state_masks_ = {}, {}
+        for uid in env.UAV_ids:
+            if env.find_uav_with_id(uid).side != 'r':
+                continue
+            state_input, state_mask, _ = env.get_obs(uid, reward_fn=1)
+            states_[uid] = state_input
+            state_masks_[uid] = state_mask
+        return states_, state_masks_
+
+    def _obs_triple(oid, agent_inputs_, mask_inputs_, rule_inputs_, states_, state_masks_):
         return {'agent_input': agent_inputs_[oid],
                 'mask_input': mask_inputs_[oid],
-                'rule_input': take_some_of_rule_inputs(rule_inputs_[oid])}
+                'rule_input': take_some_of_rule_inputs(rule_inputs_[oid]),
+                # [修复2] critic 侧全状态观测（不参与 actor 前向）
+                'state': states_[oid],
+                'state_mask': state_masks_[oid]}
 
     while True:
         try:
@@ -196,14 +215,20 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
                                              // settings['action_cycle_multiplier'])),
                 }
                 ai_, mi_, ri_ = _read_obs_all()
+                st_, stm_ = _read_state_all()
                 pipe.send({'type': 'ready', 'rank': rank,
-                           'obs': {id: _obs_triple(id, ai_, mi_, ri_) for id in red_ids}})
+                           'obs': {id: _obs_triple(id, ai_, mi_, ri_, st_, stm_)
+                                   for id in red_ids}})
             elif cmd == 'STEP':
                 ep = episode
                 actions = packet['actions']
                 action_cycle_multiplier = ep['settings']['action_cycle_multiplier']
                 last_reward = {id: 0.0 for id in ep['red_ids']}
                 done = ep['done']
+                # [修复4·2026-12-17] 决策时刻的存活快照：master 用它区分"本步阵亡"与"早已阵亡"。
+                # 本步阵亡的那条转移是该机最后一条合法 (s,a)，承载 DIE/落败的 −10，必须进 Q 学习；
+                # 早已阵亡的后续转移则应整条排除（观测是死机占位，奖励恒 0）。
+                alive_before = {uid: not env.find_uav_with_id(uid).dead for uid in ep['red_ids']}
                 for frame in range(action_cycle_multiplier):
                     if not env.running or done:
                         break
@@ -303,13 +328,17 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
                     next_obs = {}
                     for id in ep['red_ids']:
                         ai_, mi_, ri_ = env.get_obs(id, pomdp=pomdp)
+                        # [修复2] next state 同样带全状态观测，供目标网络的 Q 前向使用
+                        st_next, stm_next, _ = env.get_obs(id, reward_fn=1)
                         next_obs[id] = {'agent_input': ai_, 'mask_input': mi_,
-                                        'rule_input': take_some_of_rule_inputs(ri_)}
+                                        'rule_input': take_some_of_rule_inputs(ri_),
+                                        'state': st_next, 'state_mask': stm_next}
 
                 msg = {
                     'type': 'step_result', 'rank': rank,
                     'rewards': dict(last_reward),
                     'active': {id: not env.find_uav_with_id(id).dead for id in ep['red_ids']},
+                    'active_before': alive_before,   # [修复4] 决策时刻是否存活
                     'next_obs': next_obs,
                     'done': episode_done,
                     'terminated': bool(terminated),
@@ -511,7 +540,8 @@ def run_HanSAC_simulation(
     update_rounds=6,          # 每次触发做多少次梯度更新（= points_per_update/sample_update_rate）
     actor_update_every=5,       # actor+温度每 5 次 critic 更新做一次（critic:actor ≥ 5:1）
     fire_update_every=1,        # 开火 BCE 每次更新都做（对齐 PPO 开火头逐梯度步更新）
-    alpha_min=0.02,             # 温度下界：防止 α 沿"熵高→降 α"一路塌到 0
+    alpha_min=1e-3,             # [修复1·2026-12-17] 0.02 → 1e-3：旧下界把 α_D 钉死在地板上，
+                                # 观测到的 H_D(0.60) 长期高于目标 kD·ln4(0.55) 却无法继续下降
     max_grad_norm=5.0,          # actor/critic 各自梯度裁剪阈值（两者独立反传、独立裁剪）
     action_cycle_multiplier=1,
     dt_move=0.07,
@@ -542,7 +572,9 @@ def run_HanSAC_simulation(
     pause_on_finish=1,          # 达标后是否进入续训提示符（后台/调试运行设 0 直接退出）
     fire_buffer_size=1000,      # 论文 |D_f|=1e3
     fire_batch_size=128,        # 论文开火监督批 128
-    kI=0.4, kD=0.4,             # kD：机动目标熵占最大熵的比例（0.4）
+    kI=0.3, kD=0.3,             # [修复1·2026-12-17] 0.4 → 0.3：目标熵 = kI·ln21 + kD·lnÑ，
+                                # 4v4 由 1.77 降到 1.33（机动熵目标 0.91≈2.5 个元动作、目标熵 0.42），
+                                # 对齐 MAPPO 实测 H_J<1.5 的可用区间；旧值 0.4 要求至少保留 3.4 个机动
     special_reward_included=1,  # 是否接收特殊引导奖励
     **_unused,
 ):
@@ -623,7 +655,9 @@ def run_HanSAC_simulation(
             # [续训·2026-11-20] 超参一致性校验：防止"新配置 + 旧权重"静默续训（如 γ 已改）
             _hyper_chk = {'gamma': float(gamma), 'tau': float(tau),
                           'batch_size': int(batch_size), 'buffer_size': int(buffer_size),
-                          'alpha_min': float(alpha_min)}
+                          'alpha_min': float(alpha_min),
+                          # [修复1·2026-12-17] 熵目标随 kI 变化，一并纳入一致性校验
+                          'B_I': float(kI * np.log(N_ACT))}
             _hyper_old = _state.get('hyper') if isinstance(_state, dict) else None
             if _hyper_old:
                 _diff = {k: (_hyper_old.get(k), v) for k, v in _hyper_chk.items()
@@ -636,8 +670,18 @@ def run_HanSAC_simulation(
             # 期间仍每个测试窗口产出 actor_rein 进历史池（未训练过的权重污染自博弈）
             _buf_path = os.path.join(log_dir, "replay_buffer.pt")
             if os.path.exists(_buf_path):
+                # [修复2·2026-12-17] 转移 schema 变更：新转移必须带 critic 的全状态观测。
+                # 旧回放池缺 'state'，与新旧混装会让 _stack_field 产出 object 数组；直接拒绝续训
+                # （不能让下面的 except 静默退回空池：空池会让末端门控长期关闭，期间产出的
+                # 未训练权重会污染自博弈历史池）。
+                _buf_state = torch.load(_buf_path, map_location="cpu")
+                _buf_storage = _buf_state.get('storage', []) if isinstance(_buf_state, dict) else []
+                if _buf_storage and 'state' not in ((_buf_storage[0] or {}).get('obs') or {}):
+                    raise ValueError(
+                        "replay_buffer.pt 的转移 schema 与当前代码不一致（缺 critic 全状态 'state'），"
+                        "请新建训练目录重训，或删除该文件后再续训")
                 try:
-                    agent.load_buffer_state_dict(torch.load(_buf_path, map_location="cpu"))
+                    agent.load_buffer_state_dict(_buf_state)
                     print(f"Loaded replay buffer: {len(agent.buffer)} transitions")
                 except Exception as _e:
                     print(f"[Warn] replay buffer 加载失败，将从空池开始：{_e}")
@@ -971,15 +1015,27 @@ def run_HanSAC_simulation(
                         action = sent_actions.get(uid)
                         if action is None:
                             continue
+                        # [修复4·2026-12-17] 逐机终结语义：
+                        # - active_masks = 决策时刻是否存活 → 该行是否为合法可训练转移；
+                        #   本步阵亡那一行仍为 True（动作是在存活状态下采的），故 DIE/落败的 −10 能进 Q；
+                        #   早已阵亡的后续行为 False，整条排除（死机观测是占位，奖励恒 0）。
+                        # - terminateds = 整回合终结 或 本步阵亡（逐机终止）→ 逐机切断 bootstrap，
+                        #   避免用死机占位观测的 V 去自举（原实现只在整回合终结时切断）。
+                        alive_after = bool(msg['active'].get(uid, True))
+                        alive_before = bool(msg.get('active_before', {}).get(uid, alive_after))
+                        died_now = alive_before and not alive_after
                         tr = {
                             'obs': prev_obs[uid],
                             'actions': action,
                             'rewards': float(msg['rewards'].get(uid, 0.0)),
                             # terminated 帧不 bootstrap：next_obs 置空时回填当前观测（与流式版一致）
                             'next_obs': next_obs[uid] if next_obs else prev_obs[uid],
-                            'terminateds': int(msg['terminated']),
+                            'terminateds': int(bool(msg['terminated']) or died_now),
                             'truncateds': int(msg['truncated']),
-                            'active_masks': bool(msg['active'].get(uid, True)),
+                            'active_masks': alive_before,
+                            # [诊断·2026-12-17] 本步阵亡标志（仅用于 tensorboard 观测：
+                            # 该行 Q 应逐步收敛到 DIE(-10) 而不是 0，用来确认修复4真的生效）
+                            'died_now': bool(died_now),
                         }
                         lane = local_trans[r]
                         slot = lane.setdefault(uid, {k: [] for k in tr})
@@ -1203,11 +1259,18 @@ def run_HanSAC_simulation(
                     logger.add("train/7 loss_q", m.get('loss_q', 0.0), step_axis)
                     logger.add("train/8 loss_pi", m.get('loss_pi', 0.0), step_axis)
                     logger.add("train/9 H_J", m.get('H_J', 0.0), step_axis)
+                    logger.add("train/9 H_I", m.get('H_I', 0.0), step_axis)   # 机动条件熵（= H_J − H_D 的算术平均口径）
                     logger.add("train/9 H_D", m.get('H_D', 0.0), step_axis)
                     logger.add("train/9 B_J", m.get('B_J', 0.0), step_axis)
+                    logger.add("train/10 alpha_I", m.get('alpha_I', 0.0), step_axis)
                     logger.add("train/10 alpha_J", m.get('alpha_J', 0.0), step_axis)
                     logger.add("train/10 alpha_D", m.get('alpha_D', 0.0), step_axis)
                     logger.add("train/supervised_fire_loss", m.get('loss_fire', 0.0), step_axis)
+                    # [诊断·2026-12-17] 修复4 的验收曲线：q_died 应逐步逼近 −10，
+                    # q_term_alive 应逼近 ±10，died_row_ratio 应稳定大于 0
+                    logger.add("train/16 died_row_ratio", m.get('died_row_ratio', float('nan')), step_axis)
+                    logger.add("train/16 q_died", m.get('q_died', float('nan')), step_axis)
+                    logger.add("train/16 q_term_alive", m.get('q_term_alive', float('nan')), step_axis)
                     # 开火概率统计：只统计决策选中目标位且 fire_gate=True 的样本（禁火位不参与）
                     logger.add("train/12 max_fire_prob", m.get('fire_prob_max', float('nan')), step_axis)
                     logger.add("train/13 min_fire_prob", m.get('fire_prob_min', float('nan')), step_axis)

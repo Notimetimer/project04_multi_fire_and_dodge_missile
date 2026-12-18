@@ -5,8 +5,8 @@ from datetime import datetime
 
 # 指定中断续训的目录。如果为 None，则正常开启新训练。
 resume_target_dir = None
-# resume_target_dir = os.path.join(r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat",
-#     r"HanSAC_homo_JPO-run-20261118-202604")
+resume_target_dir = os.path.join(r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat",
+    r"HanSAC_homo_JPO_specR_1-run-20261217-215929")
 SPECIAL_REWARD_INCLUDED = 1  # 是否接收特殊引导奖励
 mission_name = f'HanSAC_homo_JPO_specR_{SPECIAL_REWARD_INCLUDED}'
 
@@ -45,7 +45,7 @@ if __name__ == '__main__':
         mission_name=mission_name,
         lr=1e-4,                      # 3e-5 → 1e-4：Q 学得太慢而 target 跟得太快会外漂，配合 τ↓ 一起修正
         alpha_lr=1e-4,                # 3e-4 → 1e-4：α 步长远大于网络 lr 会让温度一两个窗口就贴底
-        alpha_min=0.02,               # 温度下界：α_D 曾塌到 0.003，熵正则实际失效
+        alpha_min=1e-3,               # [修复1] 0.02 → 1e-3：旧下界让 α_D 触底后熵再也压不下去
         max_steps_of_maneuver=MAX_DEC_STEPS * action_cycle_multiplier,
         gamma=0.97, # 0.9
         # [γ修正·2026-11-20] 0.85 → 0.97：1-step TD 视界 1/(1-γ) 从 6.7 dp 扩到 33 dp，
@@ -101,7 +101,7 @@ if __name__ == '__main__':
         pause_on_finish=1,             # 达标后进入续训提示符（前台运行时手动续训/退出）
         fire_buffer_size=1000,         # 论文 |D_f|=1e3
         fire_batch_size=128,
-        kI=0.4, kD=0.4,                # kD：机动目标熵占最大熵的比例（0.4；kI 已废弃）
+        kI=0.3, kD=0.3,                # [修复1] 0.4 → 0.3：4v4 目标熵 1.77 → 1.33（机动熵目标 0.91）
         special_reward_included=SPECIAL_REWARD_INCLUDED,
     )
     end_time = datetime.now()

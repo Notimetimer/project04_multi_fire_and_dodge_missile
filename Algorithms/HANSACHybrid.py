@@ -2,18 +2,20 @@
 
 论文对照：
 - 式(29)-(30)：联合目标 J^J = Σ πJ·Q + αJ·H^J；TIM/TDM 目标在其上加组内条件熵项
-  （本实现把 αI·Pr(TIM)·H^I 与 αD·Σ_j Pr(TDM_j)·H^D_j 直接并入软值函数与策略损失，
-  与"indicator 加权"形式在期望意义下等价）；
-- 熵目标只覆盖机动：H^J 为 A=N_TIM+Ñ·N_TDM 个机动槽位上的熵，H^I 为 TIM 组内条件熵，
-  H^D_j 为敌机组内 TDM 条件熵；开火位不进入熵目标，开火只由联合 Q 期望与 Lf(BCE) 驱动；
+  （本实现把 αI·H^I 与 αD·H^D 直接并入软值函数与策略损失）；
+  [PureTDM·2026-12-16] 动作空间改为 21 元动作 × Ñ 敌机的联合分布后，三类温度的语义重映射为：
+  αI → 元动作条件熵（块内条件熵均值，目标熵目标 log N_ACT），
+  αD → 目标熵（存活敌机上的目标分布熵，目标熵目标 log Ñ），
+  αJ → 联合熵（目标熵目标 log Ñ + log N_ACT）；
+  熵目标只覆盖机动，开火位不进入熵目标，开火只由联合 Q 期望与 Lf(BCE) 驱动；
 - 式(31)-(33)：双 Q 的 TD 目标，软值含联合熵与分组熵，target 网络软更新（式 39，τ 由调用方设定）；
 - 式(34)：策略损失 Lπ；式(35)：本实现不沿用论文的共享骨干单次联合反传，改为
   actor / critic 各自独立骨干与独立优化器、分步反传（标准 SAC 口径，见类 docstring 偏差声明）；
   （更新节奏：Q 每次更新都反传，π/温度每 actor_update_every 次更新反传一次，
    Lf 每 fire_update_every 次更新反传一次，各自在自己的参数上裁剪梯度。）
-- 式(36)-(38)：αI/αD/αJ 三个温度自动调节；目标熵按论文式(48) 的固定 logit ratio ξ 设定：
-  Ḅ^I=kI·log(N_TIM)、Ḅ^D=kD·log(N_TDM)、
-  Ḅ^J_Ñ=log(ξ̄+Ñ)+(ξ̄·Ḅ^I+Ñ·Ḅ^D−ξ̄·log ξ̄)/(ξ̄+Ñ)，ξ̄=ξ·N_TIM/N_TDM；
+- 式(36)-(38)：αI/αD/αJ 三个温度自动调节；目标熵按 PureTDM 的自然分解设定：
+  Ḅ^I = kI·log(N_ACT)、Ḅ^D = kD·log(Ñ)、Ḅ^J(Ñ) = Ḅ^I + Ḅ^D；
+  （旧式(48) 的固定 logit ratio ξ 口径随 TIM/TDM 分组一并停用。）
 - 经验回放：D_BFM（机动转移，容量 1e5）与 D_f（开火命中记录，容量 1e3，批 128）；
 - 开火进 RL 梯度（已声明偏差）：双 Q 覆盖"机动 × 开火"联合动作，开火位进入 soft value 与
   策略损失（不进入熵目标），因此 RL 梯度可以更新独立 fire_head；Lf（式 28）只做 BCE 且 backbone
@@ -25,7 +27,8 @@
 
 数据约定（与 CombatHanSAC_parall_homo.worker_process_han 对齐）：
 单步 transition = {
-  'obs':  {'agent_input','mask_input','rule_input'},   # 决策时刻观测三元组
+  'obs':  {'agent_input','mask_input','rule_input',
+           'state','state_mask'},   # 前三个 actor(POMDP)；后两个 critic 全状态（修复2）
   'action': {'flat_idx': int, ...},                    # 扁平机动动作索引
   'reward': float, 'next_obs': {...}, 'active_mask': 0/1,
   'terminated': 0/1,   # 环境终结（胜负已分）：TD 目标不 bootstrap
@@ -33,6 +36,12 @@
 }
 开火记录 = {'fire_obs': agent_input, 'enm_idx': int, 'hit_record': 0/1}（环境端回填）。
 末端门控：回放池中末端转移（terminated+truncated）累计不足 min_terminal_samples 时不做梯度更新。
+
+[修复4·2026-12-17] 掩码语义（与 CombatHanSAC_parall_homo 的 master 侧一致）：
+- 'active_mask' = **决策时刻**是否存活 → 该行是否为合法可训练转移。本步阵亡那一行仍为 1，
+  因此 DIE/落败携带的 −10 会进入 Q 与策略损失；早已阵亡的后续行为 0，整条排除。
+- 'terminated' = 整回合终结 **或 本步阵亡**（逐机终结）→ 逐机切断 bootstrap，不再用死机占位
+  观测的 V 自举。旧口径下阵亡行 active=0 被整条丢弃、−10 永远学不到，是本修复针对的问题。
 """
 
 import copy
@@ -45,7 +54,7 @@ import torch
 import torch.nn.functional as F
 from dataclasses import dataclass
 
-from Algorithms.HanWrapper import HanWrapper, N_TIM, N_TDM
+from Algorithms.HanWrapper import HanWrapper, N_ACT
 
 
 @dataclass(frozen=True)
@@ -137,7 +146,10 @@ class HANSACHybrid:
     3) Lf 只更新独立 fire_head，backbone 侧 detach（与 PPO 的 supervised_fire_update 同口径）。
     4) [A 方案·2026-11-18] 开火头不参与 RL 更新：actor 步 detach 开火概率，fire_head 仅由
        Lf(BCE) 更新；双 Q 仍覆盖"机动 × 开火"联合动作，但开火位不再回传策略梯度。
-    温度：αI（TIM）、αD（TDM）、αJ（按存活敌机数 Ñ 分桶的联合熵）三类，对应论文式(36)-(38)。"""
+    5) [PureTDM·2026-12-16] 动作空间改为纯 TDM（与 ActorWithHANATTNPureTDM 同构）：双 Q 宽度
+       = Ñ·N_ACT（21 个元动作 × 敌机数），π 为可加分解 t_j + m_k 的单一联合 softmax；
+       三类温度语义重映射为 αI→元动作条件熵、αD→目标熵、αJ→联合熵，旧 ξ 式(48) 口径停用。
+    温度：αI（元动作）、αD（目标）、αJ（按存活敌机数 Ñ 分桶的联合熵）三类。"""
 
     def __init__(self, networks: HanWrapper,
                  lr=1e-4, alpha_lr=None, gamma=0.9, tau=0.05, batch_size=128,
@@ -181,17 +193,16 @@ class HANSACHybrid:
         # 每次 α 步后把 log α 夹到 ln(alpha_min)，保证熵正则始终在场。
         self.alpha_min = float(alpha_min)
 
-        # 期望熵（论文式(48) 固定 logit ratio ξ）：ḄI = kI·log(N_TIM)、ḄD = kD·log(N_TDM)，
-        #   ḄJ_Ñ = log(ξ̄+Ñ) + (ξ̄·ḄI + Ñ·ḄD − ξ̄·log ξ̄)/(ξ̄+Ñ)，ξ̄ = ξ·N_TIM/N_TDM；
-        #   Ñ=0 时退化为 ḄI。熵目标只覆盖机动，开火位不计入。
-        self.B_I = float(kI * np.log(N_TIM))
-        self.B_D = float(kD * np.log(N_TDM))
-        self.xi = float(xi)
-        self.xi_bar = self.xi * N_TIM / N_TDM
-        self.B_J_table = [float(np.log(self.xi_bar + n)
-                                + (self.xi_bar * self.B_I + n * self.B_D
-                                   - self.xi_bar * np.log(self.xi_bar)) / (self.xi_bar + n))
-                          for n in range(self.enm_num + 1)]
+        # [PureTDM·2026-12-16] 期望熵按自然分解设定：ḄI = kI·log(N_ACT)（元动作条件熵）、
+        #   ḄD(Ñ) = kD·log(Ñ)（目标熵，Ñ 为存活敌机数）、ḄJ(Ñ) = ḄI + ḄD(Ñ)（联合熵）；
+        #   Ñ=0 时联合熵退化为 ḄI。旧式(48) 的 ξ 口径随 TIM/TDM 分组停用；
+        #   熵目标只覆盖机动，开火位不计入。
+        self.B_I = float(kI * np.log(N_ACT))
+        self.kD = float(kD)
+        self.B_D_table = [float(self.kD * np.log(max(n, 1))) for n in range(self.enm_num + 1)]
+        self.xi = float(xi)          # 仅保留入参兼容，PureTDM 口径不再使用
+        self.xi_bar = float('nan')   # 同上
+        self.B_J_table = [float(self.B_I + self.B_D_table[n]) for n in range(self.enm_num + 1)]
 
         self.buffer = ReplayBuffer(buffer_size)                    # D_BFM
         self.fire_buffer = deque(maxlen=int(fire_buffer_size))     # D_f
@@ -220,14 +231,12 @@ class HANSACHybrid:
     def _soft_value_terms(self, out, alpha_I, alpha_D, alpha_J):
         """给定 forward_sac 输出，返回 (ΣπQmin 所需 qmin, 熵加权和)（式 32 目标口径）。
         alpha_J 为 per-Ñ 温度向量 (Ne+1,)，按存活敌机数取值；
-        熵项按组概率加权——式(32) 指示子在 πJ 采样下的数学期望；
-        pr_g[:,0] 为 TIM 组质量，pr_g[:,1:] 为各敌机 TDM 组质量。"""
+        [PureTDM·2026-12-16] 熵项直接相加（不再按组概率加权）：
+        αJ·H_J（联合）+ αI·H_I（元动作条件熵）+ αD·H_D（目标熵）。"""
         qmin = torch.min(out['q1'], out['q2'])
         n_surv = out['enm_mask'].sum(-1).long()                    # (B,)
         alpha_J_n = alpha_J[n_surv]                                # (B,)
-        ent = alpha_J_n * out['H_J'] \
-            + alpha_I * (out['pr_g'][:, 0] * out['H_I']) \
-            + alpha_D * (out['pr_g'][:, 1:] * out['H_Dj']).sum(-1)
+        ent = alpha_J_n * out['H_J'] + alpha_I * out['H_I'] + alpha_D * out['H_D']
         return qmin, ent
 
     # ------------------------------------------------------------------ 主更新
@@ -276,6 +285,11 @@ class HANSACHybrid:
                                      dtype=torch.float32, device=device)
         active = torch.as_tensor(np.array([t['active_mask'] for t in trans], dtype=np.float32),
                                  dtype=torch.float32, device=device)
+        # [诊断·2026-12-17] 本步阵亡标志：用于直接观测"−10 死亡目标有没有被 Q 学到"。
+        # 旧回放池没有该键时按 False 处理。
+        died = torch.as_tensor(np.array([bool(t.get('died_now', False)) for t in trans],
+                                        dtype=np.float32),
+                               dtype=torch.float32, device=device)
         act_sum = active.sum().clamp(min=1.0)
 
         alpha_I = self.log_alpha_I.exp().detach()
@@ -283,20 +297,24 @@ class HANSACHybrid:
         alpha_J = self.log_alpha_J.exp().detach()
 
         # ---------------- 在线/目标网络前向 ----------------
-        out = ac.forward_sac(obs['agent_input'], obs['mask_input'], obs['rule_input'])
+        # [修复2·2026-12-17] 非对称 actor-critic：Q 用全状态（privileged）观测，
+        # actor 仍用 POMDP 观测；缺失 'state' 键时退化为同源观测（兼容旧回放池）。
+        critic_obs = obs.get('state')
+        critic_masks = obs.get('state_mask')
+        out = ac.forward_sac(obs['agent_input'], obs['mask_input'], obs['rule_input'],
+                             critic_inputs=critic_obs, critic_mask_inputs=critic_masks)
         with torch.no_grad():
             out_t = ac_t.forward_sac(next_obs['agent_input'], next_obs['mask_input'],
-                                     next_obs['rule_input'])
+                                     next_obs['rule_input'],
+                                     critic_inputs=next_obs.get('state'),
+                                     critic_mask_inputs=next_obs.get('state_mask'))
 
-        # 开火概率统计（仅记录、无梯度）：只统计"本批决策实际选中的目标位"且 fire_gate=True 的样本。
-        # 目标位与 get_action 解码同口径：TIM 取 j*=argmax πF,j，TDM 取其绑定的敌机。
-        # 禁火位（冷却中/敌机已死亡）不参与，非选中敌机也不参与；无有效样本时记 NaN。
+        # 开火概率统计（仅记录、无梯度）：[PureTDM] 开火目标恒为 j*=argmax πF,j，与机动目标解耦，
+        # 因此统计位就是 j*；禁火位（冷却中/敌机已死亡）不参与，无有效样本时记 NaN。
         with torch.no_grad():
             p_raw = torch.sigmoid(out['fire_logits_raw'])                     # (B, Ne) 未掩码
             p_gate = torch.sigmoid(out['fire_logits']).masked_fill(~out['enm_mask'], 0.0)
-            j_star = p_gate.argmax(dim=-1)                                    # (B,)
-            tdm_enm = torch.div((flat_idx - N_TIM).clamp(min=0), N_TDM, rounding_mode='floor')
-            star_idx = torch.where(flat_idx < N_TIM, j_star, tdm_enm).unsqueeze(1)  # (B,1)
+            star_idx = p_gate.argmax(dim=-1).unsqueeze(1)                     # (B,1)
             p_star = p_raw.gather(1, star_idx).squeeze(1)                     # (B,)
             gate_star = out['fire_gate'].gather(1, star_idx).squeeze(1)       # (B,)
             if gate_star.any():
@@ -310,6 +328,23 @@ class HANSACHybrid:
                 fire_prob_min = float('nan')
                 fire_prob_mean = float('nan')
                 fire_prob_std = float('nan')
+
+        # ---------------- [诊断·2026-12-17] 终止行诊断 ----------------
+        # 修复4 的金标准：
+        #   q_died      → "本步阵亡"行的 Q(s,a) 应从 0 逐步逼近 −10（DIE 事件）；
+        #   q_term_alive→ 回合末仍存活行的 Q(s,a)，应逼近 +10（胜）/ −10（负）/ 0（平）；
+        #   died_row_ratio → 阵亡行在可训练样本中的占比（长期≈0 说明这些行没真正进 batch）。
+        with torch.no_grad():
+            qdiag = torch.min(out['q1'].gather(1, joint_idx.unsqueeze(1)).squeeze(1),
+                              out['q2'].gather(1, joint_idx.unsqueeze(1)).squeeze(1))
+            w_died = died * active
+            w_term_alive = terminated * (1.0 - died) * active
+            n_died = float(w_died.sum().cpu())
+            n_term_alive = float(w_term_alive.sum().cpu())
+            died_row_ratio = n_died / float(act_sum.cpu())
+            q_died = float((qdiag * w_died).sum().cpu()) / n_died if n_died > 0 else float('nan')
+            q_term_alive = float((qdiag * w_term_alive).sum().cpu()) / n_term_alive \
+                if n_term_alive > 0 else float('nan')
 
         # ---------------- 双 Q 的 TD 损失（式 31-33） ----------------
         with torch.no_grad():
@@ -341,12 +376,14 @@ class HANSACHybrid:
         if (self.update_count + 1) % self.actor_update_every == 0:
             # [A方案] 火控不进 RL：开火概率 detach，Lpi 只更新机动骨干与 TIM/TDM 头
             out_pi = ac.forward_sac(obs['agent_input'], obs['mask_input'], obs['rule_input'],
-                                    detach_fire=True)
+                                    detach_fire=True,
+                                    critic_inputs=critic_obs, critic_mask_inputs=critic_masks)
             qmin, _ = self._soft_value_terms(out_pi, alpha_I, alpha_D, alpha_J)
             qmin = qmin.detach()   # actor/critic 分步更新：策略梯度不回传进 critic
             n_surv_pi = out_pi['enm_mask'].sum(-1).long()
+            # [PureTDM] 联合熵 + 元动作条件熵 + 目标熵（与 _soft_value_terms 同口径）
             ent_pi = alpha_J[n_surv_pi] * out_pi['H_J'] + alpha_I * out_pi['H_I'] \
-                + alpha_D * out_pi['H_Dj'].sum(-1)   # 阵亡敌机组 H_Dj=0，自动只计入存活组
+                + alpha_D * out_pi['H_D']
             Lpi = (-((out_pi['pi_joint'] * qmin).sum(-1) + ent_pi) * active).sum() / act_sum
 
             self.actor_optimizer.zero_grad()
@@ -360,8 +397,11 @@ class HANSACHybrid:
             # 式(38)：联合熵按存活敌机数 Ñ 分桶，每桶独立温度，期望值查 B_J_table（式 48 的 ξ 口径）
             L_alpha_I = (self.log_alpha_I * ((out_pi['H_I'] - self.B_I) * active).detach().sum() / act_sum)
             surv = out_pi['enm_mask'].any(-1).to(torch.float32)          # Ñ>0 过滤
+            n_surv_cnt = out_pi['enm_mask'].sum(-1).to(torch.float32)    # 每样本存活敌机数
+            # [PureTDM] 目标熵的目标值随 Ñ 变化：ḄD(Ñ) = kD·log(Ñ)（Ñ=0 的样本已被 surv 过滤）
+            B_D_n = self.kD * torch.log(n_surv_cnt.clamp(min=1.0))
             n_surv = (surv * active).sum().clamp(min=1.0)
-            L_alpha_D = (self.log_alpha_D * ((out_pi['H_D'] - self.B_D) * active * surv).detach().sum() / n_surv)
+            L_alpha_D = (self.log_alpha_D * ((out_pi['H_D'] - B_D_n) * active * surv).detach().sum() / n_surv)
             laj_terms = []
             for n in range(self.enm_num + 1):
                 mask_n = ((n_surv_now == n).to(torch.float32) * active)
@@ -418,6 +458,10 @@ class HANSACHybrid:
             'fire_prob_std': fire_prob_std,
             'replay_size': float(len(self.buffer)),
             'buffer_ended': float(self.buffer.n_ended),
+            # [诊断·2026-12-17] 终止行诊断（无终止样本时为 NaN，聚合时自动跳过）
+            'died_row_ratio': died_row_ratio,
+            'q_died': q_died,
+            'q_term_alive': q_term_alive,
         }
 
     # ------------------------------------------------------------------ 存取（断点续训）
@@ -439,7 +483,7 @@ class HANSACHybrid:
                 'gamma': float(self.gamma), 'tau': float(self.tau),
                 'batch_size': int(self.batch_size), 'buffer_size': int(self.buffer.capacity),
                 'alpha_min': float(self.alpha_min),
-                'B_I': float(self.B_I), 'B_D': float(self.B_D),
+                'B_I': float(self.B_I), 'kD': float(self.kD),
             },
         }
 

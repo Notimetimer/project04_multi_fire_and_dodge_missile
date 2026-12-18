@@ -27,8 +27,9 @@ if __name__ == '__main__':
     # 测试配置
     RULES_NUM = 3            # 蓝方规则编号
     N_EPISODES = 3           # 测试场次
-    RED_INIT_NUM = None      # 红方机数；None 表示用 init_states.json
-    BLUE_INIT_NUM = None     # 蓝方机数；None 表示用 init_states.json（可与训练规模不同）
+    COMBAT_SCALE = 4         # 测试规模
+    RED_INIT_NUM = COMBAT_SCALE      # 红方机数；None 表示用 init_states.json
+    BLUE_INIT_NUM = COMBAT_SCALE     # 蓝方机数；None 表示用 init_states.json（可与训练规模不同）
     USE_TACVIEW = 2          # 1 动态显示，2 静默写入 acmi_records，0 关闭
     DT_MANEUVER = 0.2
     ACTION_CYCLE_MULTIPLIER = 10  # 与训练 dt_decide/dt_maneuver 一致
@@ -48,7 +49,7 @@ if __name__ == '__main__':
     # 加载同构 actor（CombatHanSAC_parall_homo 产出：actor_rein{batch}.pt）
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir,
-                           "HanSAC_homo_JPO-run-20261120-130601",  # TODO 改成实际训练目录
+                           "HanSAC_homo_JPO_specR_1-run-20261216-104729",  # TODO 改成实际训练目录
                            )
     actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*.pt"))
     if not actor_files:
