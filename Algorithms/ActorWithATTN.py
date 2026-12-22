@@ -373,7 +373,7 @@ class pilot(nn.Module):
                 torch.as_tensor(delta_hor, dtype=torch.float32, device=device),
                 torch.as_tensor(delta_vert, dtype=torch.float32, device=device))
         
-    def forward(self, selected_info, mini_rule_inputs):
+    def forward(self, selected_info, mini_rule_inputs, mask_availability_setting=None):
         features = self.backbone(selected_info)
 
         # 主干输出三路原始 logits
@@ -384,11 +384,24 @@ class pilot(nn.Module):
         B = selected_info.shape[0]
         device = selected_info.device
 
-        warning_flag, delta_hor_evade = self._warning(mini_rule_inputs, B, device)
+        # 规则掩码开关：'banzai'/'warning' 为 0 时跳过对应强制掩码，仅保留策略自身输出
+        if mask_availability_setting is None:
+            mask_cfg = {'banzai': 1, 'warning': 1}
+        else:
+            mask_cfg = mask_availability_setting
+
+        if mask_cfg.get('warning', 1):
+            warning_flag, delta_hor_evade = self._warning(mini_rule_inputs, B, device)
+        else:
+            warning_flag = torch.zeros(B, dtype=torch.bool, device=device)
+            delta_hor_evade = torch.zeros_like(pre_hor_logits)
         out_range_flag, delta_fire_out_range = self._enm_in_range(mini_rule_inputs, B, device)
         just_fired_flag, delta_fire_recent = self._just_fired(mini_rule_inputs, B, device)
         no_ammo_flag, delta_fire_noammo = self._has_ammo(mini_rule_inputs, B, device)
-        banzai_flag, delta_hor_banzai, delta_vert_banzai = self._banzai(mini_rule_inputs, B, device)
+        if mask_cfg.get('banzai', 1):
+            banzai_flag, delta_hor_banzai, delta_vert_banzai = self._banzai(mini_rule_inputs, B, device)
+        else:
+            banzai_flag = torch.zeros(B, dtype=torch.bool, device=device)
 
         # 第一处汇流：hor_logits = pre_hor_logits + delta_evade
         # delta_evade 由 _warning 按威胁方向动态生成；
@@ -416,12 +429,17 @@ class pilot(nn.Module):
 class ActorWrapper(nn.Module):
     def __init__(self, fixed_dim, enm_shape, ally_shape,
                  embed_dim=64, hidden_dims=(256, 256), device='cpu', RL_with_bern=1,
-                 enm_chosen_override=None):
+                 enm_chosen_override=None, mask_availability_setting=None):
         super().__init__()
         self.fixed_dim = fixed_dim
         # fire_included_in_rl=0 时 RL 的动作 log_prob 与策略熵都不含 fire 分支，
         # PPO 损失对 pilot.fire_head 无依赖（梯度自然切断），开火头只由有监督链路（evaluate_fire）更新
         self.fire_included_in_rl = bool(RL_with_bern)
+        # 规则掩码开关做成 actor 自带属性：采样与 evaluate_actions 共用同一份，口径不会不一致
+        if mask_availability_setting is None:
+            self.mask_availability_setting = {'banzai': 1, 'warning': 1}
+        else:
+            self.mask_availability_setting = dict(mask_availability_setting)
         self.enm_shape = enm_shape
         self.ally_shape = ally_shape
         self.enm_num = enm_shape[0]
@@ -478,13 +496,15 @@ class ActorWrapper(nn.Module):
     def get_action(self, agent_inputs, mask_inputs, rule_inputs, h=None, temperature=1.0, enm_idx=None):
         # temperature：玻尔兹曼采样温度，仅测试时使用；训练采样走默认值1，分布不变
         # enm_idx：外部集中指派的敌机槽位，仅部署/测试使用；为 None 时由 selector 自行采样（训练路径必须保持 None）
+        # 规则掩码开关取自 self.mask_availability_setting，与 evaluate_actions 共用同一份
         packed_agent, packed_mask = self.pack_inputs(agent_inputs, mask_inputs)
         if enm_idx is not None:
             enm_idx = torch.as_tensor(enm_idx, dtype=torch.long, device=self.device).reshape(-1)
         selected_info, enm_idx, mini_rule_inputs, log_prob_enm, _ = self.selector(
             packed_agent, packed_mask, rule_inputs, enm_idx=enm_idx #, temperature=temperature,
         )
-        pilot_logits = self.pilot(selected_info, mini_rule_inputs)
+        pilot_logits = self.pilot(selected_info, mini_rule_inputs,
+                                  mask_availability_setting=self.mask_availability_setting)
 
         vert_dist = Categorical(logits=pilot_logits['vert'] / temperature)
         hor_dist = Categorical(logits=pilot_logits['hor'] / temperature)
@@ -514,6 +534,7 @@ class ActorWrapper(nn.Module):
     def evaluate_actions(self, agent_inputs, mask_inputs, rule_inputs, actions, h=None, max_std=None):
         # 训练接口：严格传入回放中的批量观测/掩码/规则输入与已采样动作，不做 sample，
         # 只重算"新策略"在这些动作上的 log_prob 与策略熵，供 PPO 新旧策略比使用。
+        # 规则掩码开关取自 self.mask_availability_setting，与采样端 get_action 共用同一份，比率不会失真
         device = self.device
 
         # 回放数据自带 batch 维（fixed:[B,*], enm:[B,N,*]），直接转 tensor；
@@ -549,7 +570,8 @@ class ActorWrapper(nn.Module):
         )
 
         # pilot 在"给定敌人与队友选取"下重放三路分布（条件策略 act|enm_idx, o）
-        pilot_logits = self.pilot(selected_info, mini_rule_inputs)
+        pilot_logits = self.pilot(selected_info, mini_rule_inputs,
+                                  mask_availability_setting=self.mask_availability_setting)
         vert_dist = Categorical(logits=pilot_logits['vert'])
         hor_dist = Categorical(logits=pilot_logits['hor'])
         fire_dist = Bernoulli(logits=pilot_logits['fire'].squeeze(-1))

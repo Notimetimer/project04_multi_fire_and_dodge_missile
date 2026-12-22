@@ -106,7 +106,8 @@ def create_initial_state_worker(randomized=0):
 
 
 def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0.07, pomdp=1, vertices=None, use_tacview=0,
-                   enm_chosen_override=None, special_reward_included=1):
+                   enm_chosen_override=None, special_reward_included=1,
+                   mask_availability_setting={'banzai': 1, 'warning': 1}):
     """采样 worker：红方学生共享一个 ActorWrapper（同构），蓝方为规则或历史 nn（对手）。
     经验只按学生 id 分组保存在内存，堆叠后通过 pipe 传回 master，不写磁盘。"""
     import torch
@@ -163,6 +164,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                         fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape,
                         device=device_worker, RL_with_bern=RL_with_bern,
                         enm_chosen_override=enm_chosen_override,
+                        mask_availability_setting=mask_availability_setting,
                     )
                 student_actor.load_state_dict(student_actor_weights)
                 student_actor.eval()
@@ -175,6 +177,7 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                             fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape,
                             device=device_worker, RL_with_bern=RL_with_bern,
                             enm_chosen_override=enm_chosen_override,
+                            mask_availability_setting=mask_availability_setting,
                         )
                     actor_dict[id].load_state_dict(sd)
                     actor_dict[id].eval()
@@ -477,6 +480,8 @@ def run_MLP_simulation(
     init_foramtion_shape = 'wall',
     enm_chosen_override=None,  # enm_chosen 支路开关覆盖：None 跟随 mask_config.json，0/1 直接生效（含 worker 与周期测试）
     special_reward_included=1, # 是否接收特殊引导奖励
+    # 规则强制掩码开关（actor 属性）：'banzai'/'warning' 传 0 则跳过对应掩码，默认全开
+    mask_availability_setting={'banzai': 1, 'warning': 1},
 ):
     """多智能体 MAPPO 训练主函数。
     同构：全队共享一套 ActorWrapper/critic_wrapper/MAPPOHybrid，经验按学生 id 收集、更新前合并。
@@ -506,6 +511,8 @@ def run_MLP_simulation(
     args = parser.parse_args()
 
     print(f"Master training device: {device}")
+    # 掩码开关不进 state_dict，续训时不会自动恢复，这里显式打印便于从 stdout.log 反查本次实验口径
+    print(f"mask_availability_setting (banzai/warning): {mask_availability_setting}")
 
     # 3. 网络维度从 json 读取，用 dummy env 获取 UAV id 列表
     dummy_env = ChooseStrategyEnv(args, tacview_show=0, vertices=vertices)
@@ -521,7 +528,8 @@ def run_MLP_simulation(
     # 4. 全队共享一套 actor/critic/MAPPOHybrid（完全同构）
     actor = ActorWrapper(
         fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape, device=device,
-        RL_with_bern=RL_with_bern, enm_chosen_override=enm_chosen_override)
+        RL_with_bern=RL_with_bern, enm_chosen_override=enm_chosen_override,
+        mask_availability_setting=mask_availability_setting)
     critic = critic_wrapper(
         fixed_dim=fixed_dim, enm_shape=enm_shape, ally_shape=ally_shape, device=device)
     agent = MAPPOHybrid(
@@ -610,6 +618,7 @@ def run_MLP_simulation(
                            'vertices': vertices,
                            'enm_chosen_override': enm_chosen_override,
                            "special_reward_included": special_reward_included,
+                           'mask_availability_setting': mask_availability_setting,
                        })
         p.start()
         workers.append(p)
@@ -769,6 +778,7 @@ def run_MLP_simulation(
                                 'blue_init_ammo': blue_init_ammo,
                                 'temperature': 0.3,  # 测试采样温度：<1趋于贪婪决策
                                 'enm_chosen_override': enm_chosen_override,  # 周期测试与训练同源开关
+                                'mask_availability_setting': mask_availability_setting,  # 测试与训练同源掩码开关
                                 
                             }
                         )
