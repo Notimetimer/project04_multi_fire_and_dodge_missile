@@ -53,6 +53,8 @@
 8. 纯 TDM 联合动作改版：无 TIM 动作、无 warning 规避 / banzai 锁定掩码，机动侧仅受敌机存活掩码
    约束；21 个元动作分数与目标无关（self token），目标分数逐敌机（e_enm），二者相加后一次 softmax
    （AMAACWrapper.py 原版为 selector + TIM/TDM 扁平动作）。
+9. 开火目标按逐敌机命中概率 argmax 独立选择（式12），与机动 enm_idx 解耦；不实现队友重复攻击抑制。
+   RL_with_bern=0 时开火只由命中 BCE 监督，不进 PPO log_prob/熵；共享 OFE/opp_backbone 仍随机动 PPO 更新。
 
 接口约定与 Algorithms/ActorWithATTN.py 保持一致（可被 MAPPOHybrid 直接驱动）：
 - get_action(agent_inputs, mask_inputs, rule_inputs, temperature=...) →
@@ -383,6 +385,9 @@ class AMAACActorWrapper(nn.Module):
         # 开火：手工门控作为硬 mask 叠到 logit 上（sigmoid 后≈0）
         fire_gate = self._fire_gate(rule_inputs, enm_mask, B, device)
         fire_logits_masked = heads['fire'].masked_fill(~fire_gate, -_MASK_VAL)
+        # 式(12)：开火目标独立取最大命中概率，不与联合机动采样的 enm_idx 绑定。
+        # 被门控/阵亡的位置为 -1e8，不会被优先选中；全部禁火时 fire 仍必为 0。
+        fire_target = torch.argmax(torch.sigmoid(fire_logits_masked), dim=-1)
 
         return {
             'logits_flat_masked': logits_flat_masked,
@@ -390,6 +395,7 @@ class AMAACActorWrapper(nn.Module):
             'fire_logits_masked': fire_logits_masked,
             'fire_logits_raw': heads['fire'],
             'fire_gate': fire_gate,
+            'fire_target': fire_target,
             'enm_mask': enm_mask,
         }
 
@@ -447,8 +453,9 @@ class AMAACActorWrapper(nn.Module):
 
             # 对选中目标的开火分布（gate 已掩码到 logit 上，被禁火时 p≈0）。
             # 开火 logit 不做温度缩放，直接与 evaluate_actions 同一分布口径。
+            fire_target = out['fire_target']  # 与机动 enm_idx 解耦；外部 enm_idx 指派也只限制机动
             fire_logit_sel = out['fire_logits_masked'].gather(
-                1, enm_idx.unsqueeze(1)).squeeze(1)
+                1, fire_target.unsqueeze(1)).squeeze(1)
             fire_dist = Bernoulli(logits=fire_logit_sel)
             fire = fire_dist.sample().to(torch.long)
             log_prob_fire = fire_dist.log_prob(fire.to(torch.float32)) \
@@ -456,6 +463,7 @@ class AMAACActorWrapper(nn.Module):
 
         return {
             'enm_idx': enm_idx,
+            'fire_target': fire_target,
             'vert_idx': vert_idx,
             'hor_idx': hor_idx,
             'fire': fire,
@@ -488,11 +496,12 @@ class AMAACActorWrapper(nn.Module):
         ent_maneuver = maneuver_dist.entropy()
 
         # 开火分支：取回放时选中目标的 logit（gate 掩码后），与采样端同一分布语义
-        fire_logit_sel = out['fire_logits_masked'].gather(1, enm_idx.unsqueeze(1)).squeeze(1)
+        # 当前策略独立重算 j*；RL_with_bern=0 时该分支不进入 PPO log_prob/熵。
+        fire_logit_sel = out['fire_logits_masked'].gather(1, out['fire_target'].unsqueeze(1)).squeeze(1)
         fire_dist = Bernoulli(logits=fire_logit_sel)
         log_prob_fire = fire_dist.log_prob(fire.to(torch.float32)) \
             if self.fire_included_in_rl else torch.zeros_like(log_prob_enm)
-        fire_gate_sel = out['fire_gate'].gather(1, enm_idx.unsqueeze(1)).squeeze(1)
+        fire_gate_sel = out['fire_gate'].gather(1, out['fire_target'].unsqueeze(1)).squeeze(1)
         ent_fire = fire_dist.entropy() * fire_gate_sel.to(torch.float32) \
             if self.fire_included_in_rl else torch.zeros_like(ent_maneuver)
 

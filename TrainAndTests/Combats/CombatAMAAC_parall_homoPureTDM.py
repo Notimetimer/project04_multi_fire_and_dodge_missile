@@ -252,7 +252,8 @@ def worker_process(rank, pipe, args, device_worker, dt_maneuver, seed, dt_move=0
                                 enm_idx = int(actor_out['enm_idx'].item())
                                 maneuver_cmds_all[id] = [vert, hor]
                                 target_index_all[id] = enm_idx
-                                fire_target = enm_idx
+                                # 机动与发射目标解耦：actor 按逐敌机命中概率独立给出 fire_target。
+                                fire_target = int(actor_out['fire_target'].item())
                                 fire_flag = bool(fire)
                                 # 记录动作供经验池使用（仅学生，log_prob 为行为策略真实值，update 直接读取）
                                 if is_student:
@@ -606,6 +607,8 @@ def run_AMAAC_simulation(
                 'critic 按本仓库逐体局部观测调用、self token 读出价值(论文为全体UAV序列CTDE)；get_value 不传掩码',
                 '输出层不取 Tanh(离散logits/无界价值；论文 Tanh 对应连续动作区间)',
                 'RL 超参取 AMAAC 论文 Table II：gamma=0.995, lmbda=0.98, eps=0.1, epochs=8, actor_lr=critic_lr=5e-4',
+                '开火目标按逐敌机命中概率argmax独立选择(式12)，与机动enm_idx解耦；不实现队友重复攻击抑制',
+                'RL_with_bern=0时开火只由命中BCE监督，不进PPO log_prob/熵；共享OFE/opp_backbone仍随机动PPO更新',
             ],
         }
         with open(os.path.join(log_dir, 'run_config.json'), 'w', encoding='utf-8') as _f:

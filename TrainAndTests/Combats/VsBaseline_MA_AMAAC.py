@@ -201,7 +201,8 @@ def test_worker_amaac(model_state_dict, rules_num,
                             enm_idx = int(actor_out['enm_idx'].item())
                             maneuver_cmds_all[id] = [vert, hor]
                             target_index_all[id] = enm_idx
-                            fire_target = enm_idx
+                            # PureTDM 使用独立 fire_target；旧 AMAACWrapper 无此键时保持原来的 enm_idx 口径。
+                            fire_target = int(actor_out.get('fire_target', actor_out['enm_idx']).item())
                             fire_flag = bool(fire)
                         else:
                             # 如果类型是规则智能体而非神经网络
@@ -329,3 +330,74 @@ def test_worker_amaac(model_state_dict, rules_num,
     finally:
         test_env.end_render() # 停止发送
 
+
+if __name__ == '__main__':
+    # 独立评测入口：加载 PureTDM 最新 checkpoint，调用同一 test_worker_amaac 写 Tacview。
+    import argparse
+    import glob
+    import os
+    import re
+    import torch
+    from _context import load_init_states
+    from Algorithms.AMAACWrapperPureTDM import AMAACActorWrapper
+
+    project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    print("\n根目录为：", project_root, "\n")
+    parser = argparse.ArgumentParser("UAV swarm confrontation")
+    args = parser.parse_args()
+
+    # 与 VsBaseline_MA_HANATTN.py 入口保持同一评测配置。
+    RULES_NUM = 5
+    N_EPISODES = 3
+    TEMPERATURE = 0.3
+    COMBAT_SCALE = 3
+    args.max_episode_len = 15 * 60
+    args.R_cage = 62.00e3
+    vertices = load_init_states()['vertices']
+
+    LOG_DIR = os.path.join(
+        project_root, 'logs', 'combat',
+        '4v4AMAAC_PureTDM_homo_SLA_1_specR_1-run-20261213-123238')
+    actor_files = glob.glob(os.path.join(LOG_DIR, 'actor_rein*.pt'))
+    if not actor_files:
+        raise FileNotFoundError(f"未在 {LOG_DIR} 找到 actor_rein*.pt")
+
+    # 同时兼容 actor_rein<N>.pt（同构）与 actor_rein<N>_<id>.pt（异构）。
+    parsed = []
+    for path in actor_files:
+        match = re.fullmatch(r'actor_rein(\d+)(?:_(\d+))?\.pt', os.path.basename(path))
+        if match:
+            uid = None if match.group(2) is None else int(match.group(2))
+            parsed.append((int(match.group(1)), uid, path))
+    if not parsed:
+        raise FileNotFoundError(f"未在 {LOG_DIR} 找到可解析的 actor_rein 权重")
+    loaded_version = max(batch for batch, _, _ in parsed)
+
+    homo_files = [path for batch, uid, path in parsed
+                  if batch == loaded_version and uid is None]
+    hetero_files = [(uid, path) for batch, uid, path in parsed
+                    if batch == loaded_version and uid is not None]
+    if homo_files:
+        model_state_dict = torch.load(homo_files[0], map_location='cpu', weights_only=True)
+        print(f"加载 actor（同构）：batch={loaded_version}，所有红机共享同一份权重")
+    elif hetero_files:
+        model_state_dict = {
+            uid: torch.load(path, map_location='cpu', weights_only=True)
+            for uid, path in hetero_files
+        }
+        print(f"加载 actor（异构）：batch={loaded_version}，红机 id={sorted(model_state_dict)}")
+    else:
+        raise FileNotFoundError(f"未在 {LOG_DIR} 找到 batch={loaded_version} 的 actor_rein 权重")
+
+    stats = test_worker_amaac(
+        model_state_dict, RULES_NUM, args, num_runs=N_EPISODES, vertices=vertices,
+        dt_maneuver=0.5,
+        red_init_num=COMBAT_SCALE, blue_init_num=COMBAT_SCALE,
+        red_alive_num=COMBAT_SCALE, blue_alive_num=COMBAT_SCALE,
+        save_record=True, temperature=TEMPERATURE,
+        actor_wrapper_cls=AMAACActorWrapper)
+
+    print(f"\n红方(AMAAC PureTDM) vs 蓝方(规则{stats['rules_num']})，共{N_EPISODES}场：")
+    print(f"胜 {stats['wins']} / 负 {stats['loses']} / 平 {stats['draws']}，"
+          f"综合得分率 {stats['result']:.2%}，死光 {stats['perish_togethers']} 场")
+    print(f"Tacview/事件记录目录：{os.path.join(project_root, 'acmi_records')}")
