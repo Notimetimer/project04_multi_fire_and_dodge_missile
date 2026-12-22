@@ -434,7 +434,7 @@ class ChooseStrategyEnv(BaseChooseStrategyEnv):
                     reward_dict["event"] += fire_punishment_in_design
                 # 如果RL不训练开火，就不惩罚开火，甚至奖励
                 else:
-                    reward_dict["event"] += abs(FOX3) / 2
+                    reward_dict["event"] += abs(FOX3) / 4  # / 2
                 ego.last_ammo_whole_cycle = ego.ammo
 
                  # [新增] 开火记录：快照当前观测，登记最新发射的导弹，等待命中/脱靶回填
