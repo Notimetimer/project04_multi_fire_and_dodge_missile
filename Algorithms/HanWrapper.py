@@ -210,7 +210,7 @@ class HanWrapper(nn.Module):
     其余结构（式 9-18）与论文一致。
     """
     def __init__(self, fixed_dim, enm_shape, ally_shape,
-                 embed_dim=32, n_layers=2, head_hidden=128, device='cpu', **_unused):
+                 embed_dim=64, n_layers=2, head_hidden=128, device='cpu', **_unused):
         super().__init__()
         self.fixed_dim = fixed_dim
         self.enm_shape = tuple(enm_shape)
@@ -236,6 +236,13 @@ class HanWrapper(nn.Module):
         self.opp_backbone = _mlp_backbone(embed_dim, head_hidden)
         self.target_head = nn.Linear(head_hidden, 1)
         self.fire_head = nn.Linear(head_hidden, 1)
+        # [结构同步·2026-12-18] embed_dim 32→64，与 MAPPO 的 ActorWithHANATTNPureTDM
+        # （embed_dim=64/attn_layers=2/mlp_hidden=128）完全一致；此前仅此一项不同。
+        # 开火头零初始化：初始 logit 恒为 0 → p_fire = 0.5，对齐 MAPPO 的初始 0.5±0.015。
+        # 若用默认随机初始化，w·f（f 为 128 维全正 ReLU 特征）会带来约 -1.5 的系统偏移，
+        # 导致"一出生 p≈0.17"，让 min/max 曲线与 MAPPO 不可比。
+        nn.init.zeros_(self.fire_head.weight)
+        nn.init.zeros_(self.fire_head.bias)
 
         # 双 Q 只覆盖机动联合动作（开火不进 Q，论文式(23)）：ego 特征广播到每个敌机后
         # 与其 token 拼接（2·embed_dim），逐 (j,k) 打分，输出 (B, Ne*N_ACT)

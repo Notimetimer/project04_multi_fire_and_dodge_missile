@@ -49,7 +49,7 @@ if __name__ == '__main__':
     # 加载同构 actor（CombatHanSAC_parall_homo 产出：actor_rein{batch}.pt）
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir,
-                           "HanSAC_homo_JPO_specR_1-run-20261216-104729",  # TODO 改成实际训练目录
+                           "HanSAC_homo_JPO_specR_1-run-20261217-215929",  # TODO 改成实际训练目录
                            )
     actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*.pt"))
     if not actor_files:
@@ -61,7 +61,7 @@ if __name__ == '__main__':
             homo[int(m.group(1))] = f
     if not homo:
         raise FileNotFoundError(f"未在 {LOG_DIR} 找到同构 actor_rein{{batch}}.pt")
-    loaded_version = max(homo.keys()) if LOADED_VERSION is None else LOADED_VERSION
+    loaded_version = max(homo.keys()) if LOADED_VERSION is None else LOADED_VERSION  # 加载的版本
 
     # 单份 state_dict：HanWrapper 参数与敌机/队友数量无关，可跨规模加载
     model_state_dict = torch.load(homo[loaded_version], map_location='cpu')

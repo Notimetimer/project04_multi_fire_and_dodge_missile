@@ -31,17 +31,20 @@
            'state','state_mask'},   # 前三个 actor(POMDP)；后两个 critic 全状态（修复2）
   'action': {'flat_idx': int, ...},                    # 扁平机动动作索引
   'reward': float, 'next_obs': {...}, 'active_mask': 0/1,
-  'terminated': 0/1,   # 环境终结（胜负已分）：TD 目标不 bootstrap
+  'terminated': 0/1,   # 回合级终结（胜负已分，next_obs 同时缺失）：TD 目标不 bootstrap
+  'dead': 0/1,         # 该机本步阵亡（逐机提前终止）：TD 目标不 bootstrap
   'truncated': 0/1,    # 时限截断：TD 目标照常 bootstrap（time-limit aware）
 }
 开火记录 = {'fire_obs': agent_input, 'enm_idx': int, 'hit_record': 0/1}（环境端回填）。
-末端门控：回放池中末端转移（terminated+truncated）累计不足 min_terminal_samples 时不做梯度更新。
+末端门控：回放池中末端转移（terminated / dead / truncated）累计不足 min_terminal_samples 时不做梯度更新。
 
 [修复4·2026-12-17] 掩码语义（与 CombatHanSAC_parall_homo 的 master 侧一致）：
 - 'active_mask' = **决策时刻**是否存活 → 该行是否为合法可训练转移。本步阵亡那一行仍为 1，
   因此 DIE/落败携带的 −10 会进入 Q 与策略损失；早已阵亡的后续行为 0，整条排除。
-- 'terminated' = 整回合终结 **或 本步阵亡**（逐机终结）→ 逐机切断 bootstrap，不再用死机占位
-  观测的 V 自举。旧口径下阵亡行 active=0 被整条丢弃、−10 永远学不到，是本修复针对的问题。
+- 'terminated' / 'dead' 分工（[命名修正·2026-12-22] 原先两者被 OR 进同一个 'terminated'，
+  诊断与损失共用一词极易混淆）：'terminated' 只表示整回合终结，'dead' 只表示本步阵亡；
+  TD 目标按 (1−terminated)(1−dead) 切断 bootstrap，二者任一为 1 都不再自举。
+  旧口径下阵亡行 active=0 被整条丢弃、−10 永远学不到，是本修复针对的问题。
 """
 
 import copy
@@ -102,7 +105,7 @@ class ReplayBuffer:
         self.capacity = int(capacity)
         self.storage = []
         self.pos = 0
-        self.n_terminated = 0    # 累计入池的环境终结帧数（末端门控用）
+        self.n_terminated = 0    # 累计入池的末端帧数（回合终结或逐机阵亡，末端门控用）
         self.n_truncated = 0     # 累计入池的时限截断帧数（末端门控用）
 
     @property
@@ -119,13 +122,15 @@ class ReplayBuffer:
     def push_stacked(self, stacked_trans):
         """把 worker 堆叠好的 dict-of-arrays 拆成单步转移逐条写入（键名归一化为单数）。"""
         key_map = {'actions': 'action', 'rewards': 'reward',
-                   'terminateds': 'terminated', 'truncateds': 'truncated',
+                   'terminateds': 'terminated', 'deads': 'dead',
+                   'truncateds': 'truncated',
                    'active_masks': 'active_mask',
                    'next_states': 'next_obs'}
         n = len(stacked_trans['terminateds'])
         for i in range(n):
             single = _tree_index(stacked_trans, i)
-            self.n_terminated += int(single['terminateds'])
+            # 末端门控沿用旧口径（回合终结 or 本步阵亡都算"末端转移"），不因命名拆分改变门控节奏
+            self.n_terminated += int(bool(single['terminateds']) or bool(single.get('deads', 0)))
             self.n_truncated += int(single['truncateds'])
             self.push({key_map.get(k, k): v for k, v in single.items()})
 
@@ -242,7 +247,7 @@ class HANSACHybrid:
     # ------------------------------------------------------------------ 主更新
     def update(self, batch: Any = None, n_updates=1) -> UpdateResult:
         """执行 n_updates 次梯度更新；batch 参数仅为抽象接口兼容（数据来自内部回放池）。
-        末端门控：回放池不满一批、或末端转移（terminated+truncated）不足 min_terminal_samples 时不更新。"""
+        末端门控：回放池不满一批、或末端转移（terminated / dead / truncated）不足 min_terminal_samples 时不更新。"""
         if len(self.buffer) < self.batch_size or self.buffer.n_ended < self.min_terminal_samples:
             return UpdateResult({})
         metrics_acc = {}
@@ -285,9 +290,10 @@ class HANSACHybrid:
                                      dtype=torch.float32, device=device)
         active = torch.as_tensor(np.array([t['active_mask'] for t in trans], dtype=np.float32),
                                  dtype=torch.float32, device=device)
-        # [诊断·2026-12-17] 本步阵亡标志：用于直接观测"−10 死亡目标有没有被 Q 学到"。
-        # 旧回放池没有该键时按 False 处理。
-        died = torch.as_tensor(np.array([bool(t.get('died_now', False)) for t in trans],
+        # [命名修正·2026-12-22] 'dead' = 该机本步阵亡（与回合级 'terminated' 分开）：
+        # 既用于切断该行 bootstrap，也用于直接观测"−10 死亡目标有没有被 Q 学到"。
+        # 旧回放池只有 'died_now'（等价语义），按 False 兜底。
+        dead = torch.as_tensor(np.array([bool(t.get('dead', t.get('died_now', False))) for t in trans],
                                         dtype=np.float32),
                                dtype=torch.float32, device=device)
         act_sum = active.sum().clamp(min=1.0)
@@ -309,16 +315,15 @@ class HANSACHybrid:
                                      critic_inputs=next_obs.get('state'),
                                      critic_mask_inputs=next_obs.get('state_mask'))
 
-        # 开火概率统计（仅记录、无梯度）：[PureTDM] 开火目标恒为 j*=argmax πF,j，与机动目标解耦，
-        # 因此统计位就是 j*；禁火位（冷却中/敌机已死亡）不参与，无有效样本时记 NaN。
+        # 开火概率统计（仅记录、无梯度）：[口径对齐·2026-12-18] 改为与 MAPPO 的
+        # ActorWithHANATTNPureTDM.evaluate_actions 完全相同的取样集合——所有"开火门控放行"的
+        # (样本, 敌机) 槽位，最多 B×Ne 个；不再取每样本 argmax 敌机（那会把 min 系统抬高、
+        # max 系统压低，与 MAPPO 不可比）。无有效样本时记 NaN。
         with torch.no_grad():
-            p_raw = torch.sigmoid(out['fire_logits_raw'])                     # (B, Ne) 未掩码
-            p_gate = torch.sigmoid(out['fire_logits']).masked_fill(~out['enm_mask'], 0.0)
-            star_idx = p_gate.argmax(dim=-1).unsqueeze(1)                     # (B,1)
-            p_star = p_raw.gather(1, star_idx).squeeze(1)                     # (B,)
-            gate_star = out['fire_gate'].gather(1, star_idx).squeeze(1)       # (B,)
-            if gate_star.any():
-                v = p_star[gate_star]
+            fire_prob = torch.sigmoid(out['fire_logits'])       # (B, Ne) 已按 fire_gate 掩码
+            allowed = out['fire_gate']                          # (B, Ne) 逐(样本,敌机)布尔
+            if allowed.any():
+                v = fire_prob[allowed]
                 fire_prob_max = float(v.max().cpu())
                 fire_prob_min = float(v.min().cpu())
                 fire_prob_mean = float(v.mean().cpu())
@@ -337,8 +342,8 @@ class HANSACHybrid:
         with torch.no_grad():
             qdiag = torch.min(out['q1'].gather(1, joint_idx.unsqueeze(1)).squeeze(1),
                               out['q2'].gather(1, joint_idx.unsqueeze(1)).squeeze(1))
-            w_died = died * active
-            w_term_alive = terminated * (1.0 - died) * active
+            w_died = dead * active
+            w_term_alive = terminated * (1.0 - dead) * active
             n_died = float(w_died.sum().cpu())
             n_term_alive = float(w_term_alive.sum().cpu())
             died_row_ratio = n_died / float(act_sum.cpu())
@@ -350,7 +355,8 @@ class HANSACHybrid:
         with torch.no_grad():
             qmin_t, ent_t = self._soft_value_terms(out_t, alpha_I, alpha_D, alpha_J)
             V_t = (out_t['pi_joint'] * qmin_t).sum(-1) + ent_t
-            y = reward + self.gamma * (1.0 - terminated) * V_t  # 截断帧照常 bootstrap
+            # 逐机阵亡行不 bootstrap（否则会拿死机占位观测的 V 自举）；截断帧照常 bootstrap
+            y = reward + self.gamma * (1.0 - terminated) * (1.0 - dead) * V_t
 
         q1_taken = out['q1'].gather(1, joint_idx.unsqueeze(1)).squeeze(1)
         q2_taken = out['q2'].gather(1, joint_idx.unsqueeze(1)).squeeze(1)

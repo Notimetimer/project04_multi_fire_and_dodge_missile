@@ -348,7 +348,7 @@ def worker_process_han(rank, pipe, args, device_worker, dt_maneuver, seed, dt_mo
                     outcome = env.r_outcome if env.r_outcome is not None else 0
                     # [A方案·2026-11-18] 只收红方开火记录（蓝方不进 D_f）
                     fire_hit_records = []
-                    for uav in env.UAVs: # in env.RUAVs: # env.UAVs:
+                    for uav in env.RUAVs: # in env.RUAVs: # env.UAVs:
                         fire_hit_records += uav.fire_hit_records
                     # [behavior·2026-11-20] 已结算开火/命中（按 id），只统计红方
                     fire_cnt_by_id = {id: 0 for id in ep['red_ids']}
@@ -849,6 +849,7 @@ def run_HanSAC_simulation(
         lane_obs = {}              # rank -> uid -> 当前观测三元组（master 侧持有，供集中推理）
         active_ranks = set()       # 当前有在跑回合、可继续 step 的 worker
         episodes_window = []      # 本测试窗口内的 (opp_name, metrics)
+        sampler_ret_window = []   # [采样回报] 自上次更新以来已完成回合的累计回报（未完成回合不进来）
         last_update_metrics = {}
         gate_notices = 0
         stopping = False
@@ -1019,8 +1020,9 @@ def run_HanSAC_simulation(
                         # - active_masks = 决策时刻是否存活 → 该行是否为合法可训练转移；
                         #   本步阵亡那一行仍为 True（动作是在存活状态下采的），故 DIE/落败的 −10 能进 Q；
                         #   早已阵亡的后续行为 False，整条排除（死机观测是占位，奖励恒 0）。
-                        # - terminateds = 整回合终结 或 本步阵亡（逐机终止）→ 逐机切断 bootstrap，
-                        #   避免用死机占位观测的 V 去自举（原实现只在整回合终结时切断）。
+                        # [命名修正·2026-12-22] 两个"终止"拆成两个键，不再 OR 进同一个名字：
+                        # - terminateds = 回合级终结（胜负已分，next_obs 同时缺失）→ 该步所有行都不 bootstrap；
+                        # - deads = 该机本步阵亡（逐机提前终止）→ 只切断这一行的 bootstrap。
                         alive_after = bool(msg['active'].get(uid, True))
                         alive_before = bool(msg.get('active_before', {}).get(uid, alive_after))
                         died_now = alive_before and not alive_after
@@ -1030,12 +1032,10 @@ def run_HanSAC_simulation(
                             'rewards': float(msg['rewards'].get(uid, 0.0)),
                             # terminated 帧不 bootstrap：next_obs 置空时回填当前观测（与流式版一致）
                             'next_obs': next_obs[uid] if next_obs else prev_obs[uid],
-                            'terminateds': int(bool(msg['terminated']) or died_now),
+                            'terminateds': int(bool(msg['terminated'])),
+                            'deads': int(died_now),
                             'truncateds': int(msg['truncated']),
                             'active_masks': alive_before,
-                            # [诊断·2026-12-17] 本步阵亡标志（仅用于 tensorboard 观测：
-                            # 该行 Q 应逐步收敛到 DIE(-10) 而不是 0，用来确认修复4真的生效）
-                            'died_now': bool(died_now),
                         }
                         lane = local_trans[r]
                         slot = lane.setdefault(uid, {k: [] for k in tr})
@@ -1051,6 +1051,9 @@ def run_HanSAC_simulation(
                 metrics = ep['metrics']
                 opp_name = ep['opp_name']
                 episodes_window.append((opp_name, metrics))
+                # [采样回报·2026-12-18] 只收"已判定结局"的回合（win/lose/draw 或判负判胜），
+                # 未完成回合没有 episode_end 消息，天然被丢弃。
+                sampler_ret_window.append(float(metrics['return']))
                 fire_records = [x for x in ep.get('fire_hit_records', [])
                                 if x.get('hit_record') is not None]
                 agent.push_fire_records(fire_records)
@@ -1094,6 +1097,16 @@ def run_HanSAC_simulation(
                     _updated_since_save = True   # 仅真实更新后置位；快照保存后才复位，杜绝"未更新就重复存盘"
                 perf_win_update_time += time.perf_counter() - _t_upd
                 perf_win_updates += n_up if last_update_metrics else 0
+                # [采样回报·2026-12-18] 在每个更新位置（每次 flush 做 update_rounds 次 _update_once，
+                # 其中含 actor 步）记录本窗口内"已完成回合"的平均累计回报，与 MAPPO 的
+                # train/1 avg_episode_return（batch_total_return / num_workers）同源同口径；
+                # 无完成回合时跳过该点（不补 0），保证只统计已结束的回合。
+                if sampler_ret_window:
+                    logger.add("train/1 sampler_avg_episode_return",
+                               float(np.mean(sampler_ret_window)), decision_points_total)
+                    logger.add("train/1 sampler_episodes",
+                               len(sampler_ret_window), decision_points_total)
+                    sampler_ret_window.clear()
                 pending_points = 0
                 perf_win_flushes += 1
                 if perf_win_flushes % 20 == 0:

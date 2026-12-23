@@ -27,7 +27,7 @@ from Algorithms.HanWrapper import HanWrapper
 # WEIGHTS_FILE：直接指定文件名（如 'actor_rein168.pt' 或 'hanattn_fire_pretrained.pt'），
 #               填了有效文件名就按该版本加载；
 #               为 None 时加载 DIR_NAME 中步数最大的 actor_rein<N>.pt（N 最大即最新）
-DIR_NAME = 'HanSAC_homo_JPO_specR_1-run-20261216-104729'
+DIR_NAME = 'HanSAC_homo_JPO_specR_1-run-20261217-215929'
 WEIGHTS_FILE = None
 
 # 抽取进度为几%的actor参数 / 弹药量（循环遍历所有组合）
