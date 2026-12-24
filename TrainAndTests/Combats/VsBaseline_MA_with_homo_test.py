@@ -34,6 +34,7 @@ if __name__=='__main__':
     USE_TACVIEW = 2 # 可视化方式 1 2
     # enm_chosen 支路独立开关：None 跟随 mask_config.json；0/1 直接覆盖 json（优先级更高）
     ENM_CHOSEN_OVERRIDE = 1 # None 0
+    ACTION_MASK = 1 # 正常情况下是1
     
     args.max_episode_len = 15*60
     args.R_cage = 62.00e3
@@ -46,7 +47,7 @@ if __name__=='__main__':
     # 加载同构训练目录下的单份 actor（CombatMAPPO_parall_homo 产出：actor_rein{batch}.pt）
     upper_log_dir = r"D:\3_Machine_Learning_in_Python\project04_multi_fire_and_dodge_missile\logs\combat"
     LOG_DIR = os.path.join(upper_log_dir, 
-                           "4APPO_homo_SLA_1_blackboard_1_specR_0-run-20261211-105846"
+                           "4APPO_homo_SLA_1_blackboard_1_specR_1_AM_0-run-20261223-083527"
                            )
     actor_files = glob.glob(os.path.join(LOG_DIR, "actor_rein*.pt"))
     if not actor_files:
@@ -75,7 +76,9 @@ if __name__=='__main__':
         red_alive_num=COMBAT_SCALE, blue_alive_num=COMBAT_SCALE,
         red_init_formation = INIT_FORMATION, blue_init_formation = INIT_FORMATION, # 初始队形
         temperature=TEMPERATURE,
-        enm_chosen_override=ENM_CHOSEN_OVERRIDE)
+        enm_chosen_override=ENM_CHOSEN_OVERRIDE,
+        mask_availability_setting={'banzai': ACTION_MASK, 'warning': ACTION_MASK},  # 规则强制掩码开关，须与训练端同源
+        )
 
     print(f"\n红方(神经网络) vs 蓝方(规则{stats['rules_num']})，共{N_EPISODES}场：")
     print(f"胜 {stats['wins']} / 负 {stats['loses']} / 平 {stats['draws']}，综合得分率 {stats['result']:.2%}，死光 {stats['perish_togethers']} 场")

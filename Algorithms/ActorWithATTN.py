@@ -199,7 +199,8 @@ class selector(nn.Module):
         self.enm_attn = PointerNetAttention(embed_dim, embed_dim)
         self.ally_attn = CrossAttentionPooling(embed_dim, embed_dim)
 
-    def forward(self, agent_inputs, mask_inputs, rule_inputs, enm_idx=None, temperature=1.0):
+    def forward(self, agent_inputs, mask_inputs, rule_inputs, enm_idx=None, temperature=1.0,
+                return_enm_logits=False):
         fixed = agent_inputs['fixed'] # 应该是(batch, fixed_dim)
         enm = agent_inputs['enm'] # 应该是(batch, enm_num, enm_shape[1])
         ally = agent_inputs['ally'] # 应该是(batch, ally_num, ally_shape[1])
@@ -264,6 +265,9 @@ class selector(nn.Module):
             v_t = torch.as_tensor(v, device=enm_idx.device)
             mini_rule_inputs['enm_info'][k] = v_t.gather(1, enm_idx_col).squeeze(1).detach().cpu().numpy()  # (B,)
             # 输出[b, 0] = v_t[b, enm_idx_col[b, 0]] = v_t[b, enm_idx[b]]
+        # 供模仿学习算“选目标”头的软化交叉熵时需要完整槽位 logits（默认不改变返回值个数）
+        if return_enm_logits:
+            return selected_info, enm_idx, mini_rule_inputs, log_prob_enm, ent_enm, enm_scores
         return selected_info, enm_idx, mini_rule_inputs, log_prob_enm, ent_enm
 
 
@@ -384,7 +388,9 @@ class pilot(nn.Module):
         B = selected_info.shape[0]
         device = selected_info.device
 
-        # 规则掩码开关：'banzai'/'warning' 为 0 时跳过对应强制掩码，仅保留策略自身输出
+        # 规则掩码开关：'banzai'/'warning' 为 0 时跳过对应强制掩码，仅保留策略自身输出；
+        # 三源禁火（不可攻击区/刚发射/无弹）始终生效，模仿学习侧只在未禁火样本上
+        # 计算 fire 损失（见 compute_il_loss），因此不需要为禁火单独设开关
         if mask_availability_setting is None:
             mask_cfg = {'banzai': 1, 'warning': 1}
         else:
@@ -436,6 +442,7 @@ class ActorWrapper(nn.Module):
         # PPO 损失对 pilot.fire_head 无依赖（梯度自然切断），开火头只由有监督链路（evaluate_fire）更新
         self.fire_included_in_rl = bool(RL_with_bern)
         # 规则掩码开关做成 actor 自带属性：采样与 evaluate_actions 共用同一份，口径不会不一致
+        # banzai/warning 为 0 跳过对应机动掩码，缺键按 1；三源禁火始终生效
         if mask_availability_setting is None:
             self.mask_availability_setting = {'banzai': 1, 'warning': 1}
         else:
@@ -622,7 +629,132 @@ class ActorWrapper(nn.Module):
             'fire_prob_max': fire_prob_max,
             'fire_prob_min': fire_prob_min,
         }
-        
+
+    def _pack_batch(self, agent_inputs, mask_inputs):
+        # 回放数据自带 batch 维，只做转 tensor，不做 pack_inputs 的 reshape(-1) 摊平
+        device = self.device
+        packed_agent = {
+            'fixed': torch.as_tensor(agent_inputs['fixed'], dtype=torch.float32, device=device),
+            'enm': torch.as_tensor(agent_inputs['enm'], dtype=torch.float32, device=device),
+            'ally': torch.as_tensor(agent_inputs['ally'], dtype=torch.float32, device=device),
+        }
+        enm_chosen = agent_inputs.get('enm_chosen') if isinstance(agent_inputs, dict) else None
+        if enm_chosen is not None:
+            enm_chosen = torch.as_tensor(np.asarray(enm_chosen), dtype=torch.float32, device=device)
+            if enm_chosen.ndim == 1:
+                enm_chosen = enm_chosen.unsqueeze(0)
+            packed_agent['enm_chosen'] = enm_chosen.unsqueeze(-1)  # (B, N, 1)
+        packed_mask = {
+            'enm': torch.as_tensor(np.asarray(mask_inputs['enm']), dtype=torch.bool, device=device),
+            'ally': torch.as_tensor(np.asarray(mask_inputs['ally']), dtype=torch.bool, device=device),
+        }
+        return packed_agent, packed_mask
+
+    @staticmethod
+    def _smoothed_ce(logits, target, label_smoothing):
+        """软化交叉熵（对应 PPOHybrid23_0.compute_il_loss 的 pre_training 分支）。
+
+        被规则掩码压到 -1e8 的槽位不参与软化分布，否则平滑项乘上 -1e8 的 log_prob
+        会把 loss 放大到无意义的量级；有效槽位只有 1 个时退化为纯 one-hot CE。
+        """
+        valid = logits > -1e7
+        log_p = torch.log_softmax(logits, dim=-1)
+        n_valid = valid.float().sum(dim=-1, keepdim=True)
+        one_hot = torch.zeros_like(log_p).scatter_(1, target.reshape(-1, 1), 1.0)
+        smooth = one_hot * (1.0 - label_smoothing) + \
+            (1.0 - one_hot) * valid.float() * (label_smoothing / (n_valid - 1.0).clamp(min=1.0))
+        return -(smooth * log_p.masked_fill(~valid, 0.0)).sum(dim=-1)
+
+    def compute_il_loss(self, agent_inputs, mask_inputs, rule_inputs, demo_actions,
+                        label_smoothing=0.3, heads=('vert', 'hor', 'enm_idx', 'fire')):
+        """模仿学习逐样本 loss（带梯度），语义对齐 PPOHybrid23_0.compute_il_loss。
+
+        heads 指定参与模仿的动作头：
+          - 'enm_idx'：selector 的选目标分布（软化 CE，掩码槽位不计入软化）
+          - 'vert'/'hor'：pilot 的机动分布（软化 CE）
+          - 'fire'：开火头（BCE，target 按老代码锁在 sigmoid(±3) 之间）
+        返回 (B,) 张量，权重与折扣由上层 MARWIL_update 施加。
+        """
+        device = self.device
+        packed_agent, packed_mask = self._pack_batch(agent_inputs, mask_inputs)
+        demo_enm = torch.as_tensor(np.asarray(demo_actions['enm_idx']), dtype=torch.long, device=device).reshape(-1)
+        demo_vert = torch.as_tensor(np.asarray(demo_actions['vert']), dtype=torch.long, device=device).reshape(-1)
+        demo_hor = torch.as_tensor(np.asarray(demo_actions['hor']), dtype=torch.long, device=device).reshape(-1)
+        demo_fire = torch.as_tensor(np.asarray(demo_actions['fire']), dtype=torch.float32, device=device).reshape(-1)
+
+        selected_info, _, mini_rule_inputs, _, _, enm_logits = self.selector(
+            packed_agent, packed_mask, rule_inputs, enm_idx=demo_enm, return_enm_logits=True,
+        )
+        pilot_logits = self.pilot(selected_info, mini_rule_inputs,
+                                  mask_availability_setting=self.mask_availability_setting)
+
+        loss = torch.zeros(demo_vert.shape[0], device=device)
+        if 'enm_idx' in heads:
+            loss = loss + self._smoothed_ce(enm_logits, demo_enm, label_smoothing)
+        if 'vert' in heads:
+            loss = loss + self._smoothed_ce(pilot_logits['vert'], demo_vert, label_smoothing)
+        if 'hor' in heads:
+            loss = loss + self._smoothed_ce(pilot_logits['hor'], demo_hor, label_smoothing)
+        if 'fire' in heads:
+            # 开火头保持硬标签但锁在 sigmoid(±3)，与老代码一致
+            target = demo_fire.clamp(min=float(torch.sigmoid(torch.tensor(-3.0))),
+                                     max=float(torch.sigmoid(torch.tensor(3.0))))
+            fire_loss = F.binary_cross_entropy_with_logits(
+                pilot_logits['fire'].squeeze(-1), target, reduction='none')
+            # 只在未被禁火的样本上模仿开火：禁火状态下开火决策由规则接管，无需模仿；
+            # 而且禁火把 logits 压到 -1e8，配合上面锁 sigmoid(±3) 的软目标（负例为
+            # 0.0474 而非 0），BCE 会变成 1e8*0.0474 量级，一条就毒化整个 batch。
+            # "示范要开火却被禁火"的冲突样本也因此被自动跳过
+            allowed = pilot_logits['fire_mask'].squeeze(-1) > 0.5
+            loss = loss + fire_loss * allowed.float()
+        return loss
+
+    def compute_il_monitor(self, agent_inputs, mask_inputs, rule_inputs, demo_actions,
+                           heads=('vert', 'hor', 'enm_idx', 'fire')):
+        """[监控用] 全量数据上逐头的 NLL / 熵 / 准确率，全程 no_grad，不参与更新。"""
+        device = self.device
+        metrics = {}
+        with torch.no_grad():
+            packed_agent, packed_mask = self._pack_batch(agent_inputs, mask_inputs)
+            demo_enm = torch.as_tensor(np.asarray(demo_actions['enm_idx']), dtype=torch.long, device=device).reshape(-1)
+            demo_vert = torch.as_tensor(np.asarray(demo_actions['vert']), dtype=torch.long, device=device).reshape(-1)
+            demo_hor = torch.as_tensor(np.asarray(demo_actions['hor']), dtype=torch.long, device=device).reshape(-1)
+            demo_fire = torch.as_tensor(np.asarray(demo_actions['fire']), dtype=torch.float32, device=device).reshape(-1)
+
+            selected_info, _, mini_rule_inputs, _, _, enm_logits = self.selector(
+                packed_agent, packed_mask, rule_inputs, enm_idx=demo_enm, return_enm_logits=True,
+            )
+            pilot_logits = self.pilot(selected_info, mini_rule_inputs,
+                                      mask_availability_setting=self.mask_availability_setting)
+
+            for name, logits, target in (('enm_idx', enm_logits, demo_enm),
+                                         ('vert', pilot_logits['vert'], demo_vert),
+                                         ('hor', pilot_logits['hor'], demo_hor)):
+                if name not in heads:
+                    continue
+                valid = logits > -1e7
+                log_p = torch.log_softmax(logits, dim=-1).masked_fill(~valid, 0.0)
+                nll = -log_p.gather(1, target.reshape(-1, 1)).squeeze(1)
+                metrics[f'nll_{name}'] = nll.mean().item()
+                metrics[f'entropy_{name}'] = Categorical(logits=logits).entropy().mean().item()
+                metrics[f'accuracy_{name}'] = (logits.argmax(dim=-1) == target).float().mean().item()
+
+            if 'fire' in heads:
+                fire_logits = pilot_logits['fire'].squeeze(-1)
+                # 与 compute_il_loss 同口径：只在未禁火样本上统计 NLL，
+                # 示范开火却被禁火的冲突样本单独计数
+                allowed = pilot_logits['fire_mask'].squeeze(-1) > 0.5
+                conflict = (demo_fire > 0.5) & (~allowed)
+                nll = F.binary_cross_entropy_with_logits(fire_logits, demo_fire, reduction='none')
+                metrics['nll_fire'] = float((nll * allowed.float()).sum() / allowed.float().sum().clamp(min=1.0))
+                metrics['fire_conflict_frac'] = conflict.float().mean().item()
+                metrics['entropy_fire'] = Bernoulli(logits=fire_logits).entropy().mean().item()
+                # 准确率同样只看未禁火样本（禁火样本策略被规则接管，不计入拟合优度）
+                hit = ((torch.sigmoid(fire_logits) > 0.5).float() == demo_fire).float()
+                metrics['accuracy_fire'] = float((hit * allowed.float()).sum() / allowed.float().sum().clamp(min=1.0))
+        return metrics
+
+
     def evaluate_fire(self, agent_inputs, enm_idx, hit,
                       mask_inputs=None, rule_inputs=None, reduction='mean'):
         """有监督开火头：按历史观测 + 当时选中的敌机，重算开火概率并与命中标签取交叉熵。

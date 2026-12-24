@@ -269,3 +269,134 @@ class MAPPOHybrid:
 
         self.last_supervised_fire_loss = float(np.mean(losses)) if losses else 0.0
         return self.last_supervised_fire_loss
+
+    def MARWIL_update(self, il_transition_dict, beta=1.0, batch_size=128, alpha=1.0, c_v=1.0,
+                      shuffled=True, label_smoothing=0.3, max_weight=100.0,
+                      heads=('vert', 'hor', 'enm_idx', 'fire'), train_critic=True):
+        """MARWIL 离线模仿更新（从 PPOHybrid23_0.MARWIL_update 迁移到分层动作空间）。
+
+        与在线 update 的区别：advantage 不来自 GAE，而是 (Return - V(s)) / c，
+        按 exp(beta*advantage) 给示范样本加权（裁剪到 max_weight）；actor 侧只做
+        示范动作的加权 log-likelihood（软化 CE），critic 侧直接回归蒙特卡洛回报。
+
+        Args:
+            il_transition_dict: {'obs', 'states', 'actions', 'returns'}（与在线经验池同构，
+                                由 prepare_il_datas_hierarchical4V4.py 生成）
+            heads: 参与模仿的动作头，透传给 actor.compute_il_loss
+        返回 (avg_actor_loss, avg_critic_loss, avg_c)
+        """
+        def to_tensor(x, dtype):
+            if torch.is_tensor(x):
+                return x.to(device=self.device, dtype=dtype)
+            return torch.tensor(np.asarray(x), dtype=dtype).to(self.device)
+
+        # 递归按 batch 索引切片 dict-of-arrays（与 update 同一实现）
+        def index_tree(tree, idx):
+            if isinstance(tree, dict):
+                return {k: index_tree(v, idx) for k, v in tree.items()}
+            return tree[idx]
+
+        obs = il_transition_dict['obs']
+        states = il_transition_dict['states']
+        raw_actions = il_transition_dict['actions']
+        actions_all = {}
+        for k in ('vert', 'hor', 'enm_idx', 'fire'):
+            if k in raw_actions:
+                actions_all[k] = to_tensor(raw_actions[k], torch.float if k == 'fire' else torch.long).reshape(-1)
+        returns_all = to_tensor(il_transition_dict['returns'], torch.float).reshape(-1, 1)
+
+        total_size = returns_all.shape[0]
+        if total_size == 0:
+            raise ValueError('MARWIL_update 收到空的模仿数据集')
+
+        # 权重/advantage 监控累加器（与老脚本同名属性，训练侧直接拉取写日志）
+        w_sum = w_max = w_min = clip_frac = 0.0
+        adv_sum = adv_sq_sum = adv_max = adv_pos = 0.0
+        adv_p95 = 0.0
+        actor_loss_sum = critic_loss_sum = c_sum = 0.0
+        n_batch = 0
+
+        for start in range(0, total_size, batch_size):
+            end = min(start + batch_size, total_size)
+            idx = np.random.permutation(total_size)[start:end] if shuffled else np.arange(start, end)
+            idx = np.asarray(idx)
+
+            mb_obs = index_tree(obs, idx)
+            mb_actions = index_tree(actions_all, idx)
+            mb_states = index_tree(states, idx)
+            mb_returns = returns_all[idx]
+
+            # A. advantage 与样本权重：残差除以运行时估计的回报标准差 c
+            with torch.no_grad():
+                v_old = self.critic.get_value(mb_states)['value'].view(-1, 1)
+                residual = mb_returns - v_old
+                if not hasattr(self, 'c_sq'):
+                    self.c_sq = torch.tensor(1.0, device=self.device)
+                batch_mse = float((residual ** 2).mean().item())
+                self.c_sq = self.c_sq + 1e-8 * (batch_mse - self.c_sq)
+                c = torch.sqrt(self.c_sq)
+                advantage = residual / (c + 1e-8)
+                weights = torch.clamp(torch.exp(beta * advantage), max=max_weight)
+
+                w_sum += weights.mean().item()
+                w_max += weights.max().item()
+                w_min += weights.min().item()
+                clip_frac += (weights >= max_weight - 1e-6).float().mean().item()
+                adv = advantage.detach()
+                adv_sum += adv.mean().item()
+                adv_sq_sum += (adv ** 2).mean().item()
+                adv_max += adv.max().item()
+                adv_pos += (adv > 0).float().mean().item()
+                if adv.numel() > 1:
+                    adv_p95 += torch.quantile(adv, 0.95).item()
+
+            # B. actor：示范动作的加权 log-likelihood
+            il_loss = self.actor.compute_il_loss(
+                mb_obs['agent_input'], mb_obs['mask_input'], mb_obs['rule_input'], mb_actions,
+                label_smoothing=label_smoothing, heads=heads,
+            )
+            actor_loss = torch.mean(alpha * weights.squeeze(-1) * il_loss)
+
+            self.actor_optimizer.zero_grad()
+            actor_loss.backward()
+            torch.nn.utils.clip_grad_norm_(self.actor.parameters(), self.actor_max_grad)
+            self.actor_optimizer.step()
+
+            # C. critic：直接回归蒙特卡洛回报
+            v_pred = self.critic.get_value(mb_states)['value'].view(-1, 1)
+            critic_loss = F.mse_loss(v_pred, mb_returns) * c_v
+            if train_critic:
+                self.critic_optimizer.zero_grad()
+                critic_loss.backward()
+                torch.nn.utils.clip_grad_norm_(self.critic.parameters(), self.critic_max_grad)
+                self.critic_optimizer.step()
+
+            actor_loss_sum += actor_loss.item()
+            critic_loss_sum += critic_loss.item()
+            c_sum += c.item()
+            n_batch += 1
+
+        # 全量数据上做一次逐头监控（no_grad，不干扰更新）
+        monitor_all = self.actor.compute_il_monitor(
+            obs['agent_input'], obs['mask_input'], obs['rule_input'], actions_all, heads=heads,
+        )
+        for k, v in monitor_all.items():
+            setattr(self, f'marwil_{k}', v)
+        self.marwil_weight_mean = w_sum / max(n_batch, 1)
+        self.marwil_weight_max = w_max / max(n_batch, 1)
+        self.marwil_weight_min = w_min / max(n_batch, 1)
+        self.marwil_weight_clip_frac = clip_frac / max(n_batch, 1)
+        self.marwil_adv_mean = adv_sum / max(n_batch, 1)
+        self.marwil_adv_std = float(np.sqrt(max(adv_sq_sum / max(n_batch, 1) - (adv_sum / max(n_batch, 1)) ** 2, 0.0)))
+        self.marwil_adv_max = adv_max / max(n_batch, 1)
+        self.marwil_adv_p95 = adv_p95 / max(n_batch, 1)
+        self.marwil_adv_positive_frac = adv_pos / max(n_batch, 1)
+        # 供训练脚本遍历写日志的指标名（都挂在 self.marwil_<name> 上）
+        self._marwil_metric_names = list(monitor_all.keys()) + [
+            'weight_mean', 'weight_max', 'weight_min', 'weight_clip_frac',
+            'adv_mean', 'adv_std', 'adv_max', 'adv_p95', 'adv_positive_frac',
+        ]
+
+        return (actor_loss_sum / max(n_batch, 1),
+                critic_loss_sum / max(n_batch, 1),
+                c_sum / max(n_batch, 1))
