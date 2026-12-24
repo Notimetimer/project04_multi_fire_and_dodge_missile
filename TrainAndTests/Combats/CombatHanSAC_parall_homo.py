@@ -1016,16 +1016,15 @@ def run_HanSAC_simulation(
                         action = sent_actions.get(uid)
                         if action is None:
                             continue
-                        # [修复4·2026-12-17] 逐机终结语义：
-                        # - active_masks = 决策时刻是否存活 → 该行是否为合法可训练转移；
-                        #   本步阵亡那一行仍为 True（动作是在存活状态下采的），故 DIE/落败的 −10 能进 Q；
-                        #   早已阵亡的后续行为 False，整条排除（死机观测是占位，奖励恒 0）。
-                        # [命名修正·2026-12-22] 两个"终止"拆成两个键，不再 OR 进同一个名字：
-                        # - terminateds = 回合级终结（胜负已分，next_obs 同时缺失）→ 该步所有行都不 bootstrap；
-                        # - deads = 该机本步阵亡（逐机提前终止）→ 只切断这一行的 bootstrap。
+                        # [修复4·2026-12-17] active_masks = 决策时刻是否存活（本步阵亡那一行仍为 True，
+                        # 动作是在存活状态下采的）；早已阵亡的后续行为 False。
+                        # [死亡状态·2026-12-23] deads 改为**状态位**：只填 not alive_after（next_state
+                        # 时刻该机是否已死），与 alive_before 无关，死后每行都持续为 1。
+                        # 用途因此只剩两个：① 切断"下一状态的熵目标"（死后策略分布无意义）；
+                        # ② 与 active_masks 相乘仍恰好等于"本步阵亡瞬间"，供 q_died 诊断取样。
+                        # Q 的 TD 传播不再由它切断——否则死后在飞导弹的命中奖励无法回传死前。
                         alive_after = bool(msg['active'].get(uid, True))
                         alive_before = bool(msg.get('active_before', {}).get(uid, alive_after))
-                        died_now = alive_before and not alive_after
                         tr = {
                             'obs': prev_obs[uid],
                             'actions': action,
@@ -1033,7 +1032,7 @@ def run_HanSAC_simulation(
                             # terminated 帧不 bootstrap：next_obs 置空时回填当前观测（与流式版一致）
                             'next_obs': next_obs[uid] if next_obs else prev_obs[uid],
                             'terminateds': int(bool(msg['terminated'])),
-                            'deads': int(died_now),
+                            'deads': int(not alive_after),   # 状态位：next_state 已死（非瞬间）
                             'truncateds': int(msg['truncated']),
                             'active_masks': alive_before,
                         }
